@@ -10,12 +10,12 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/moment@2.30.1/moment.min.js"></script>
 <script>
-// base arrays from the task
+// lists from the original assignment
 let listeWeather = [{"idWeather":"1","weather":"sunny","valideWeather":"1"},{"idWeather":"2","weather":"rainy","valideWeather":"1"},{"idWeather":"3","weather":"cloudy","valideWeather":"1"},{"idWeather":"4","weather":"windy","valideWeather":"1"},{"idWeather":"5","weather":"foggy","valideWeather":"1"},{"idWeather":"6","weather":"snowy","valideWeather":"1"},{"idWeather":"7","weather":"stormy","valideWeather":"1"}];
 let listeRoads = [{"idRoad":"1","roadType":"city"},{"idRoad":"2","roadType":"highway"},{"idRoad":"3","roadType":"mountain"},{"idRoad":"4","roadType":"countryside"}];
 let listeManoeuvres = [{"idManoeuvre":"1","manoeuvre":"parking"},{"idManoeuvre":"2","manoeuvre":"reversing"},{"idManoeuvre":"3","manoeuvre":"roundabout"},{"idManoeuvre":"4","manoeuvre":"hill start"},{"idManoeuvre":"5","manoeuvre":"overtaking"},{"idManoeuvre":"6","manoeuvre":"emergency stop"}];
 
-// empty id = local demo mode so nobody sees my id by default
+// empty by default so it starts in guest demo mode
 let activeIdKey = "ufazActiveStudentId";
 let bannerHiddenKey = "ufazNoticeDismissed";
 let currentStudentId = localStorage.getItem(activeIdKey) || "";
@@ -42,11 +42,12 @@ function cleanStudentId(raw) {
   return String(raw || "").replace(/\D/g, "").slice(0, 8);
 }
 
+// separate storage keys for demo vs 8-digit id
 function localKeyFor(id) {
   return id && id.length === 8 ? "drivingExperiences_" + id : "drivingExperiences_demo";
 }
 
-// free keyvalue storage for 8-digit ids across devices
+// free key-value store so classmates can open their id from phone or laptop
 function cloudUrlFor(id) {
   return `https://keyvalue.immanuel.co/api/KeyVal/GetValue/ufazdrive2026/${id}`;
 }
@@ -78,7 +79,7 @@ function setSyncStatus(text, modeClass) {
   badge.className = "sync-pill " + (modeClass || "");
 }
 
-// pull from cloud if 8 digits are entered, else stay local in demo
+// load from cloud when 8-digit id is entered, otherwise stay in local demo
 async function loadStudentData(id) {
   if (!id || id.length !== 8) {
     experiencesCache = readLocal("");
@@ -171,7 +172,7 @@ function todayText() {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
-// moment handles midnight wrap, plain math left as backup
+// moment handles midnight wraparound, kept manual math as backup
 function tripMinutes(startText, endText) {
   if (typeof moment != "undefined") {
     let start = moment(startText, "HH:mm");
@@ -189,6 +190,7 @@ function formatMinutes(minutes) {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
+// small milestone pills
 function renderBadges(list) {
   let box = document.getElementById("badgesBox");
   let total = list.reduce((sum, x) => sum + (parseFloat(x.distance) || 0), 0);
@@ -247,7 +249,7 @@ function showLast(list) {
   box.textContent = `${last.date} • ${last.startingTime}-${last.endingTime} (${formatMinutes(tripMinutes(last.startingTime, last.endingTime))}) • ${dist.toFixed(1)} km • ${weather ? weather.weather : "?"} • ${road ? road.roadType : "?"} • ${manoeuvre ? manoeuvre.manoeuvre : "?"}`;
 }
 
-// great-circle distance between two coords
+// spherical distance between two coordinates
 function haversineKm(lat1, lon1, lat2, lon2) {
   let r = 6371;
   let toRad = Math.PI / 180;
@@ -267,7 +269,7 @@ function switchMode(mode) {
   }
 }
 
-// leaflet map centered on baku
+// default osm tiles kept as-is, centered on baku
 function initMap() {
   if (typeof L === "undefined") {
     document.getElementById("mapStatus").textContent = "map offline, enter distance manually";
@@ -292,7 +294,7 @@ function initMap() {
   });
 }
 
-// osrm road distance between two clicks, straight line if offline
+// osrm driving route between two clicks, falls back to straight line if busy
 async function calculateRoadRoute(p1, p2) {
   let status = document.getElementById("mapStatus");
   status.textContent = "calculating route...";
@@ -304,7 +306,7 @@ async function calculateRoadRoute(p1, p2) {
       let route = data.routes[0];
       let km = route.distance / 1000;
       let coords = route.geometry.coordinates.map(c => [c[1], c[0]]);
-      routeLine = L.polyline(coords, { color: "#c83e31", weight: 4 }).addTo(map);
+      routeLine = L.polyline(coords, { color: "#c93b2b", weight: 4 }).addTo(map);
       map.fitBounds(routeLine.getBounds(), { padding: [24, 24] });
       document.getElementById("mapKm").textContent = km.toFixed(1);
       document.getElementById("distance").value = km.toFixed(1);
@@ -313,7 +315,7 @@ async function calculateRoadRoute(p1, p2) {
     }
   } catch (e) {}
   let km = haversineKm(p1.lat, p1.lng, p2.lat, p2.lng);
-  routeLine = L.polyline([p1, p2], { color: "#26a69a", weight: 3, dashArray: "6, 6" }).addTo(map);
+  routeLine = L.polyline([p1, p2], { color: "#135d5c", weight: 3, dashArray: "6, 6" }).addTo(map);
   document.getElementById("mapKm").textContent = km.toFixed(1);
   document.getElementById("distance").value = km.toFixed(1);
   status.textContent = `direct distance: ${km.toFixed(1)} km`;
@@ -328,7 +330,7 @@ function clearMapRoute() {
   document.getElementById("mapStatus").textContent = "click two points on the map to measure road distance";
 }
 
-// geolocation api watchPosition (needs https on github pages)
+// geolocation watch api topic from lab, needs https on github pages
 function toggleGps() {
   let status = document.getElementById("gpsStatus");
   if (gpsWatchId !== null) {
@@ -366,7 +368,6 @@ function onGpsPosition(position) {
   let here = position.coords;
   if (gpsLastPosition !== null) {
     let deltaKm = haversineKm(gpsLastPosition.latitude, gpsLastPosition.longitude, here.latitude, here.longitude);
-    // skip tiny gps drift when standing still
     if (deltaKm >= 0.005) {
       gpsKm += deltaKm;
       gpsLastPosition = here;
@@ -401,6 +402,7 @@ function resetGpsCard() {
   document.getElementById("gpsStatus").textContent = "press start, then drive";
 }
 
+// saves either to local demo or cloud id depending on header input
 async function saveDrivingExperience() {
   let form = document.getElementById("drivingForm");
   let message = document.getElementById("message");
@@ -455,7 +457,7 @@ async function saveDrivingExperience() {
   message.textContent = `saved #${newExperience.idDrive} ${targetLabel} (${formatMinutes(minutes)}, ${distance} km)`;
 }
 
-// quick random generator for testing without typing everything
+// quick random generator for testing without typing
 async function addRandomTrip() {
   let list = [...experiencesCache];
   let lastId = list.length > 0 ? (Number(list[list.length - 1].idDrive) || 0) : 0;
@@ -522,71 +524,65 @@ document.onreadystatechange = function () {
 </script>
 <style>
 *, *::before, *::after {box-sizing: border-box;}
-body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-family: "Inter", system-ui, -apple-system, sans-serif; font-size: 0.95em; background: #0e1217; color: #e2e8ed;}
-.notice {background: #141a22; border-bottom: 1px solid #222b36; padding: 9px 16px; font-size: 0.83em; color: #93a1b0;}
+body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-family: "Inter", system-ui, -apple-system, sans-serif; font-size: 0.95em; background: #0e1215; color: #e8eef2;}
+.notice {background: #141a1e; border-bottom: 1px solid #222c32; padding: 9px 16px; font-size: 0.83em; color: #94a3b8;}
 .notice-inner {max-width: 1060px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 12px;}
-.notice strong {color: #eef2f5; font-weight: 600;}
-.notice-close {width: auto; background: transparent; color: #93a1b0; padding: 2px 7px; font-size: 1.1em; line-height: 1; border-radius: 6px;}
-.notice-close:hover {background: #222b36; color: #eef2f5;}
-.top {background: linear-gradient(180deg, #131921 0%, #0e1217 100%); border-bottom: 1px solid #1e2631; padding: 22px 16px;}
+.notice strong {color: #f1f5f9; font-weight: 600;}
+.notice-close {width: auto; background: transparent; color: #94a3b8; padding: 2px 7px; font-size: 1.1em; line-height: 1; border-radius: 6px;}
+.notice-close:hover {background: #222c32; color: #f1f5f9;}
+.top {background: linear-gradient(180deg, #13191e 0%, #0e1215 100%); border-bottom: 1px solid #1f282e; padding: 22px 16px;}
 .top-inner {max-width: 1060px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;}
-.top h1 {margin: 0; font-size: 1.38em; font-weight: 600; color: #eef2f5; letter-spacing: -0.02em;}
-.top p {margin: 4px 0 0; font-size: 0.85em; color: #6e7d8c;}
-.id-bar {background: #141a22; border: 1px solid #242e3a; border-radius: 11px; padding: 7px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;}
-.id-bar label {font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.06em; color: #6e7d8c;}
-.id-bar input {width: 140px; padding: 6px 10px; border-radius: 7px; border: 1px solid #2b3644; background: #0e1217; color: #eef2f5; font-weight: 600; letter-spacing: 0.05em;}
-.id-bar button {width: auto; padding: 6px 12px; font-size: 0.84em; background: #146c6c; color: #eef2f5; font-weight: 600;}
-.id-bar button:hover {background: #198282;}
-.id-bar button.ghost {background: transparent; color: #93a1b0; border: 1px solid #2b3644;}
-.id-bar button.ghost:hover {color: #eef2f5; border-color: #465568;}
-.sync-pill {font-size: 0.76em; padding: 4px 9px; border-radius: 999px; background: #1c242e; color: #93a1b0;}
-.sync-pill.ok {background: rgba(20, 108, 108, 0.28); color: #5eead4;}
-.sync-pill.demo {background: rgba(238, 242, 245, 0.08); color: #cbd5e1;}
-.sync-pill.warn {background: rgba(200, 62, 49, 0.22); color: #f87171;}
+.top h1 {margin: 0; font-size: 1.38em; font-weight: 600; color: #f1f5f9; letter-spacing: -0.02em;}
+.top p {margin: 4px 0 0; font-size: 0.85em; color: #7a8b96;}
+.id-bar {background: #141a1e; border: 1px solid #222c32; border-radius: 11px; padding: 7px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;}
+.id-bar label {font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.06em; color: #7a8b96;}
+.id-bar input {width: 140px; padding: 6px 10px; border-radius: 7px; border: 1px solid #2a363d; background: #0e1215; color: #f1f5f9; font-weight: 600; letter-spacing: 0.05em;}
+.id-bar button {width: auto; padding: 6px 12px; font-size: 0.84em; background: #166967; color: #f1f5f9; font-weight: 600;}
+.id-bar button:hover {background: #1c807d;}
+.id-bar button.ghost {background: transparent; color: #94a3b8; border: 1px solid #2a363d;}
+.id-bar button.ghost:hover {color: #f1f5f9; border-color: #4b5d67;}
+.sync-pill {font-size: 0.76em; padding: 4px 9px; border-radius: 999px; background: #1d252b; color: #94a3b8;}
+.sync-pill.ok {background: rgba(22, 105, 103, 0.28); color: #5eead4;}
+.sync-pill.demo {background: rgba(241, 245, 249, 0.1); color: #e2e8f0;}
+.sync-pill.warn {background: rgba(201, 59, 43, 0.22); color: #fca5a5;}
 .wrap {flex: 1; width: 100%; max-width: 1060px; margin: 0 auto; padding: 20px 14px 30px; display: grid; gap: 18px;}
-.card {background: #141a22; border: 1px solid #1f2833; border-radius: 14px; padding: 20px;}
-.card h2 {margin: 0 0 14px; font-size: 1em; color: #eef2f5; display: flex; justify-content: space-between; align-items: center; gap: 8px;}
-fieldset {min-width: 0; margin: 0 0 14px; padding: 12px 14px 4px; border: 1px solid #1f2833; border-radius: 10px;}
-legend {padding: 0 6px; color: #6e7d8c; font-size: 0.82em; font-weight: 600;}
+.card {background: #141a1e; border: 1px solid #222c32; border-radius: 14px; padding: 20px;}
+.card h2 {margin: 0 0 14px; font-size: 1em; color: #f1f5f9; display: flex; justify-content: space-between; align-items: center; gap: 8px;}
+fieldset {min-width: 0; margin: 0 0 14px; padding: 12px 14px 4px; border: 1px solid #222c32; border-radius: 10px;}
+legend {padding: 0 6px; color: #7a8b96; font-size: 0.82em; font-weight: 600;}
 .grid-2 {display: grid; grid-template-columns: 1fr 1fr; gap: 10px;}
 .field {display: grid; gap: 6px; margin-bottom: 12px;}
-label {font-size: 0.85em; color: #93a1b0;}
-input, select {width: 100%; padding: 10px 11px; border: 1px solid #242e3a; border-radius: 8px; background: #0e1217; color: #eef2f5; font: inherit;}
-input:focus, select:focus, button:focus, a:focus {outline: 2px solid #26a69a; outline-offset: 2px; border-color: #26a69a;}
+label {font-size: 0.85em; color: #9fb0ba;}
+input, select {width: 100%; padding: 10px 11px; border: 1px solid #2a363d; border-radius: 8px; background: #0e1215; color: #f1f5f9; font: inherit;}
+input:focus, select:focus, button:focus, a:focus {outline: 2px solid #1c807d; outline-offset: 2px; border-color: #1c807d;}
 .chips {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;}
-.chip {width: auto; padding: 4px 10px; font-size: 0.76em; border-radius: 999px; background: #19212b; color: #93a1b0; border: 1px solid #242e3a; font-weight: 500;}
-.chip:hover {border-color: #26a69a; color: #5eead4;}
-button {width: 100%; font: inherit; padding: 11px 14px; border: 0; border-radius: 9px; background: #146c6c; color: #eef2f5; cursor: pointer; font-weight: 600; transition: background 0.15s;}
-button:hover {background: #198282;}
-button.danger {background: #c83e31; color: #eef2f5;}
-button.danger:hover {background: #b03327;}
-button.secondary {background: #19212b; color: #cbd5e1; border: 1px solid #242e3a;}
-button.secondary:hover {background: #222c39;}
-button.tiny {width: auto; padding: 5px 10px; font-size: 0.78em; background: #19212b; color: #5eead4; border: 1px solid #263342;}
-button.tiny:hover {border-color: #26a69a; background: #1f2833;}
-.tabs {display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #0e1217; padding: 4px; border-radius: 10px; border: 1px solid #1f2833; margin-bottom: 12px;}
-.tabs button {background: transparent; color: #6e7d8c; padding: 8px; font-size: 0.85em;}
-.tabs button.active {background: #19212b; color: #5eead4;}
-#routeMap {height: 220px; width: 100%; border-radius: 10px; border: 1px solid #242e3a; z-index: 1; background: #0e1217;}
-/* blend openstreetmap tiles into the dark teal/slate palette */
-#routeMap .leaflet-tile-pane {filter: invert(1) hue-rotate(175deg) saturate(0.65) brightness(0.84) contrast(1.08);}
-#routeMap .leaflet-control-zoom a {background: #141a22; color: #eef2f5; border-color: #242e3a;}
-#routeMap .leaflet-control-zoom a:hover {background: #1c242e;}
-#routeMap .leaflet-control-attribution {background: rgba(14, 18, 23, 0.85); color: #6e7d8c;}
-#routeMap .leaflet-control-attribution a {color: #5eead4;}
+.chip {width: auto; padding: 4px 10px; font-size: 0.76em; border-radius: 999px; background: #192126; color: #9fb0ba; border: 1px solid #2a363d; font-weight: 500;}
+.chip:hover {border-color: #1c807d; color: #5eead4;}
+button {width: 100%; font: inherit; padding: 11px 14px; border: 0; border-radius: 9px; background: #166967; color: #f1f5f9; cursor: pointer; font-weight: 600; transition: background 0.15s;}
+button:hover {background: #1c807d;}
+button.danger {background: #c93b2b; color: #f1f5f9;}
+button.danger:hover {background: #b03022;}
+button.secondary {background: #192126; color: #cbd5e1; border: 1px solid #2a363d;}
+button.secondary:hover {background: #222c33;}
+button.tiny {width: auto; padding: 5px 10px; font-size: 0.78em; background: #192126; color: #f1f5f9; border: 1px solid #2a363d;}
+button.tiny:hover {border-color: #c93b2b; color: #fca5a5;}
+.tabs {display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #0e1215; padding: 4px; border-radius: 10px; border: 1px solid #222c32; margin-bottom: 12px;}
+.tabs button {background: transparent; color: #7a8b96; padding: 8px; font-size: 0.85em;}
+.tabs button.active {background: #192126; color: #f1f5f9; border: 1px solid #2a363d;}
+#routeMap {height: 220px; width: 100%; border-radius: 10px; border: 1px solid #2a363d; z-index: 1;}
 .actions-row {display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 8px;}
-.muted {color: #6e7d8c; font-size: 0.85em; margin: 8px 0 0; line-height: 1.4;}
-.big {font-size: 2.05em; font-weight: 700; color: #eef2f5; margin: 6px 0 0; line-height: 1.1;}
-.big span {font-size: 0.42em; font-weight: 400; color: #6e7d8c;}
-progress {width: 100%; height: 11px; accent-color: #26a69a;}
-.message {min-height: 1.3em; margin: 10px 0 0; font-size: 0.86em; color: #e05a4d; font-weight: 600;}
+.muted {color: #7a8b96; font-size: 0.85em; margin: 8px 0 0; line-height: 1.4;}
+.big {font-size: 2.05em; font-weight: 700; color: #f1f5f9; margin: 6px 0 0; line-height: 1.1;}
+.big span {font-size: 0.42em; font-weight: 400; color: #7a8b96;}
+progress {width: 100%; height: 11px; accent-color: #1c807d;}
+.message {min-height: 1.3em; margin: 10px 0 0; font-size: 0.86em; color: #f87171; font-weight: 600;}
 .message.ok {color: #5eead4;}
 .badges {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;}
-.badge {font-size: 0.75em; padding: 4px 10px; border-radius: 999px; background: #0e1217; color: #52606d; border: 1px solid #1f2833;}
-.badge.active {background: rgba(20, 108, 108, 0.25); color: #5eead4; border-color: rgba(38, 166, 154, 0.4);}
-.cta-link {display: block; text-align: center; margin-top: 14px; padding: 10px; border-radius: 9px; background: #0e1217; color: #eef2f5; text-decoration: none; font-weight: 600; border: 1px solid #242e3a;}
-.cta-link:hover {border-color: #26a69a; color: #5eead4;}
-footer {padding: 16px; text-align: center; font-size: 0.78em; color: #52606d;}
+.badge {font-size: 0.75em; padding: 4px 10px; border-radius: 999px; background: #0e1215; color: #52616b; border: 1px solid #222c32;}
+.badge.active {background: rgba(22, 105, 103, 0.25); color: #5eead4; border-color: rgba(94, 234, 212, 0.35);}
+.cta-link {display: block; text-align: center; margin-top: 14px; padding: 10px; border-radius: 9px; background: #0e1215; color: #f1f5f9; text-decoration: none; font-weight: 600; border: 1px solid #2a363d;}
+.cta-link:hover {border-color: #c93b2b;}
+footer {padding: 16px; text-align: center; font-size: 0.78em; color: #52616b;}
 @media (min-width: 900px) {
   .wrap {grid-template-columns: 1.15fr 1fr; align-items: start;}
   .formcard {grid-row: span 3;}
