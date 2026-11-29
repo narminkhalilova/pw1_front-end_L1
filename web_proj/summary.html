@@ -11,12 +11,11 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
 <script src="https://cdn.datatables.net/v/dt/dt-2.1.8/datatables.min.js"></script>
 <script>
-// lookup lists
+// lists from lab
 let listeWeather = [{"idWeather":"1","weather":"sunny","valideWeather":"1"},{"idWeather":"2","weather":"rainy","valideWeather":"1"},{"idWeather":"3","weather":"cloudy","valideWeather":"1"},{"idWeather":"4","weather":"windy","valideWeather":"1"},{"idWeather":"5","weather":"foggy","valideWeather":"1"},{"idWeather":"6","weather":"snowy","valideWeather":"1"},{"idWeather":"7","weather":"stormy","valideWeather":"1"}];
 let listeRoads = [{"idRoad":"1","roadType":"city"},{"idRoad":"2","roadType":"highway"},{"idRoad":"3","roadType":"mountain"},{"idRoad":"4","roadType":"countryside"}];
 let listeManoeuvres = [{"idManoeuvre":"1","manoeuvre":"parking"},{"idManoeuvre":"2","manoeuvre":"reversing"},{"idManoeuvre":"3","manoeuvre":"roundabout"},{"idManoeuvre":"4","manoeuvre":"hill start"},{"idManoeuvre":"5","manoeuvre":"overtaking"},{"idManoeuvre":"6","manoeuvre":"emergency stop"}];
 
-// clear old cached key so fresh load is always demo mode
 localStorage.removeItem("ufazActiveStudentId");
 
 let sessionIdKey = "ufazSessionId";
@@ -39,12 +38,12 @@ function localKeyFor(id) {
   return id && id.length === 8 ? "drivingExperiences_" + id : "drivingExperiences_demo";
 }
 
-function cloudUrlFor(id) {
-  return `https://keyvalue.immanuel.co/api/KeyVal/GetValue/ufazdrive2026/${id}`;
+function kvGetUrl(key) {
+  return `https://keyvalue.immanuel.co/api/KeyVal/GetValue/ufazdrive2026/${key}`;
 }
 
-function cloudSaveUrlFor(id, payload) {
-  return `https://keyvalue.immanuel.co/api/KeyVal/UpdateValue/ufazdrive2026/${id}/${encodeURIComponent(payload)}`;
+function kvSetUrl(key, val) {
+  return `https://keyvalue.immanuel.co/api/KeyVal/UpdateValue/ufazdrive2026/${key}/${val}`;
 }
 
 async function fetchWithTimeout(url, options = {}, ms = 5000) {
@@ -55,6 +54,22 @@ async function fetchWithTimeout(url, options = {}, ms = 5000) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function toSafeBase64(text) {
+  let bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromSafeBase64(b64) {
+  let norm = b64.replace(/-/g, "+").replace(/_/g, "/");
+  while (norm.length % 4) norm += "=";
+  let bin = atob(norm);
+  let bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
 }
 
 function readLocal(id) {
@@ -80,6 +95,13 @@ function setSyncStatus(text, modeClass) {
   badge.className = "sync-pill " + (modeClass || "");
 }
 
+async function kvGet(key) {
+  let res = await fetchWithTimeout(kvGetUrl(key));
+  if (!res.ok) throw new Error("kv get failed");
+  let val = await res.json();
+  return typeof val === "string" && val !== "null" ? val : "";
+}
+
 async function loadStudentData(id) {
   if (!id || id.length !== 8) {
     drivingExperience = readLocal("");
@@ -90,11 +112,33 @@ async function loadStudentData(id) {
   setSyncStatus("syncing...", "");
   let localData = readLocal(id);
   try {
-    let res = await fetchWithTimeout(cloudUrlFor(id));
-    if (res.ok) {
-      let text = await res.json();
-      if (text && typeof text === "string" && text !== "null") {
-        let parsed = JSON.parse(text);
+    let countRaw = await kvGet(`${id}_n`);
+    if (countRaw !== "") {
+      let n = parseInt(countRaw, 10);
+      if (n === 0) {
+        drivingExperience = [];
+        writeLocal(id, []);
+        setSyncStatus("synced (0)", "ok");
+        renderAll();
+        return;
+      }
+      if (n > 0) {
+        let reqs = [];
+        for (let i = 0; i < n; i++) reqs.push(kvGet(`${id}_${i}`));
+        let parts = await Promise.all(reqs);
+        let parsed = JSON.parse(fromSafeBase64(parts.join("")));
+        if (Array.isArray(parsed)) {
+          drivingExperience = parsed;
+          writeLocal(id, parsed);
+          setSyncStatus(`synced (${parsed.length})`, "ok");
+          renderAll();
+          return;
+        }
+      }
+    } else {
+      let legacy = await kvGet(id);
+      if (legacy) {
+        let parsed = JSON.parse(legacy);
         if (Array.isArray(parsed)) {
           drivingExperience = parsed;
           writeLocal(id, parsed);
@@ -119,8 +163,17 @@ async function saveStudentData(id, list) {
   }
   setSyncStatus("saving...", "");
   try {
-    let res = await fetchWithTimeout(cloudSaveUrlFor(id, JSON.stringify(list)), { method: "POST" });
-    if (res.ok) {
+    let packed = toSafeBase64(JSON.stringify(list));
+    let chunks = [];
+    for (let i = 0; i < packed.length; i += 200) {
+      chunks.push(packed.slice(i, i + 200));
+    }
+    let posts = chunks.map((part, idx) =>
+      fetchWithTimeout(kvSetUrl(`${id}_${idx}`, part), { method: "POST" })
+    );
+    posts.push(fetchWithTimeout(kvSetUrl(`${id}_n`, String(chunks.length)), { method: "POST" }));
+    let results = await Promise.all(posts);
+    if (results.every(r => r.ok)) {
       setSyncStatus(`synced (${list.length})`, "ok");
       return;
     }
@@ -176,10 +229,10 @@ function formatMinutes(minutes) {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-// build table cells safely with textContent
-function makeCell(text) {
+function makeCell(text, orderVal) {
   let td = document.createElement("td");
   td.textContent = text;
+  if (orderVal !== undefined) td.dataset.order = orderVal;
   return td;
 }
 
@@ -201,6 +254,7 @@ document.onreadystatechange = function () {
     let idInput = document.getElementById("studentIdInput");
     idInput.value = currentStudentId ? formatStudentId(currentStudentId) : "";
     idInput.addEventListener("input", () => { idInput.value = formatStudentId(idInput.value); });
+    idInput.addEventListener("keydown", e => { if (e.key === "Enter") applyStudentId(); });
 
     fillSelect("filterWeather", listeWeather, "idWeather", "weather");
     fillSelect("filterRoad", listeRoads, "idRoad", "roadType");
@@ -237,14 +291,15 @@ function writeTable() {
     let road = listeRoads.find(e => e.idRoad == item.idRoad);
     let manoeuvre = listeManoeuvres.find(e => e.idManoeuvre == item.idManoeuvre);
     let dist = parseFloat(item.distance) || 0;
+    let mins = tripMinutes(item.startingTime, item.endingTime);
 
     let tr = document.createElement("tr");
-    tr.appendChild(makeCell(item.idDrive));
+    tr.appendChild(makeCell(item.idDrive, Number(item.idDrive) || 0));
     tr.appendChild(makeCell(item.date));
     tr.appendChild(makeCell(item.startingTime));
     tr.appendChild(makeCell(item.endingTime));
-    tr.appendChild(makeCell(formatMinutes(tripMinutes(item.startingTime, item.endingTime))));
-    tr.appendChild(makeCell(dist.toFixed(1)));
+    tr.appendChild(makeCell(formatMinutes(mins), mins));
+    tr.appendChild(makeCell(dist.toFixed(1), dist));
     tr.appendChild(makeCell(weather ? weather.weather : "?"));
     tr.appendChild(makeCell(road ? road.roadType : "?"));
     tr.appendChild(makeCell(manoeuvre ? manoeuvre.manoeuvre : "?"));
@@ -273,7 +328,6 @@ function writeTable() {
     tbody.appendChild(tr);
   }
 
-  // datatables 2.x sorting
   if (typeof DataTable != "undefined" && shown > 0) {
     dataTable = new DataTable("#drivingTable", {
       paging: false,
@@ -428,9 +482,10 @@ body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-
 .stat .label {display: block; font-size: 0.76em; color: #cfc7b6; margin-bottom: 5px;}
 .stat strong {font-size: 1.24em; color: #f3ede2; font-weight: 600;}
 .tablewrap {overflow-x: auto;}
-table {width: 100%; border-collapse: collapse; font-size: 0.88em;}
-th, td {padding: 9px 8px; text-align: left; border-bottom: 1px solid #272e36; vertical-align: middle;}
-th {background: #111417; color: #cfc7b6; font-weight: 600;}
+table, table.dataTable {width: 100%; border-collapse: collapse; font-size: 0.88em; color: #f3ede2;}
+th, td, table.dataTable thead th, table.dataTable tbody td {padding: 9px 8px; text-align: left; border-bottom: 1px solid #272e36; vertical-align: middle;}
+th, table.dataTable thead th {background: #111417; color: #cfc7b6; font-weight: 600;}
+table.dataTable tbody tr:hover {background: rgba(243, 237, 226, 0.04);}
 progress {width: 100%; height: 11px; accent-color: #197375;}
 .counts {display: grid; grid-template-columns: 1fr; gap: 16px;}
 .charts {display: grid; grid-template-columns: 1fr; gap: 16px;}
@@ -505,7 +560,7 @@ footer {padding: 16px; text-align: center; font-size: 0.78em; color: #7e8890;}
 
 <section class="card" aria-labelledby="tripsTitle">
 <h2 id="tripsTitle">my trips</h2>
-<form id="filters" class="filters">
+<form id="filters" class="filters" onsubmit="event.preventDefault();">
 <div>
 <label for="filterWeather">weather</label>
 <select id="filterWeather" onchange="writeTable()"><option value="">all</option></select>
