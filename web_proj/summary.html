@@ -11,15 +11,17 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
 <script src="https://cdn.datatables.net/v/dt/dt-2.1.8/datatables.min.js"></script>
 <script>
-// lookup arrays
+// lookup lists
 let listeWeather = [{"idWeather":"1","weather":"sunny","valideWeather":"1"},{"idWeather":"2","weather":"rainy","valideWeather":"1"},{"idWeather":"3","weather":"cloudy","valideWeather":"1"},{"idWeather":"4","weather":"windy","valideWeather":"1"},{"idWeather":"5","weather":"foggy","valideWeather":"1"},{"idWeather":"6","weather":"snowy","valideWeather":"1"},{"idWeather":"7","weather":"stormy","valideWeather":"1"}];
 let listeRoads = [{"idRoad":"1","roadType":"city"},{"idRoad":"2","roadType":"highway"},{"idRoad":"3","roadType":"mountain"},{"idRoad":"4","roadType":"countryside"}];
 let listeManoeuvres = [{"idManoeuvre":"1","manoeuvre":"parking"},{"idManoeuvre":"2","manoeuvre":"reversing"},{"idManoeuvre":"3","manoeuvre":"roundabout"},{"idManoeuvre":"4","manoeuvre":"hill start"},{"idManoeuvre":"5","manoeuvre":"overtaking"},{"idManoeuvre":"6","manoeuvre":"emergency stop"}];
 
-// empty id = local demo mode
-let activeIdKey = "ufazActiveStudentId";
+// clear old cached key so fresh load is always demo mode
+localStorage.removeItem("ufazActiveStudentId");
+
+let sessionIdKey = "ufazSessionId";
 let bannerHiddenKey = "ufazNoticeDismissed";
-let currentStudentId = localStorage.getItem(activeIdKey) || "";
+let currentStudentId = sessionStorage.getItem(sessionIdKey) || "";
 let drivingExperience = [];
 let dataTable = null;
 let charts = {};
@@ -43,6 +45,16 @@ function cloudUrlFor(id) {
 
 function cloudSaveUrlFor(id, payload) {
   return `https://keyvalue.immanuel.co/api/KeyVal/UpdateValue/ufazdrive2026/${id}/${encodeURIComponent(payload)}`;
+}
+
+async function fetchWithTimeout(url, options = {}, ms = 5000) {
+  let controller = new AbortController();
+  let timer = setTimeout(() => controller.abort(), ms);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function readLocal(id) {
@@ -78,7 +90,7 @@ async function loadStudentData(id) {
   setSyncStatus("syncing...", "");
   let localData = readLocal(id);
   try {
-    let res = await fetch(cloudUrlFor(id));
+    let res = await fetchWithTimeout(cloudUrlFor(id));
     if (res.ok) {
       let text = await res.json();
       if (text && typeof text === "string" && text !== "null") {
@@ -107,7 +119,7 @@ async function saveStudentData(id, list) {
   }
   setSyncStatus("saving...", "");
   try {
-    let res = await fetch(cloudSaveUrlFor(id, JSON.stringify(list)), { method: "POST" });
+    let res = await fetchWithTimeout(cloudSaveUrlFor(id, JSON.stringify(list)), { method: "POST" });
     if (res.ok) {
       setSyncStatus(`synced (${list.length})`, "ok");
       return;
@@ -124,19 +136,19 @@ function applyStudentId() {
     return;
   }
   if (clean.length !== 8) {
-    setSyncStatus("8 digits", "warn");
+    setSyncStatus("need 8 digits", "warn");
     input.focus();
     return;
   }
   currentStudentId = clean;
-  localStorage.setItem(activeIdKey, clean);
+  sessionStorage.setItem(sessionIdKey, clean);
   input.value = formatStudentId(clean);
   loadStudentData(clean);
 }
 
 function exitToDemo() {
   currentStudentId = "";
-  localStorage.removeItem(activeIdKey);
+  sessionStorage.removeItem(sessionIdKey);
   document.getElementById("studentIdInput").value = "";
   loadStudentData("");
 }
@@ -164,7 +176,7 @@ function formatMinutes(minutes) {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-// build table cells with textContent to avoid broken html
+// build table cells safely with textContent
 function makeCell(text) {
   let td = document.createElement("td");
   td.textContent = text;
@@ -261,7 +273,7 @@ function writeTable() {
     tbody.appendChild(tr);
   }
 
-  // datatables 2.x init
+  // datatables 2.x sorting
   if (typeof DataTable != "undefined" && shown > 0) {
     dataTable = new DataTable("#drivingTable", {
       paging: false,
@@ -349,18 +361,18 @@ function drawChart(canvasId, type, list, idName, textName, title) {
       datasets: [{
         label: "driving experiences",
         data: numbers,
-        backgroundColor: ["#166967", "#c93b2b", "#5eead4", "#e2e8f0", "#0f4c4c", "#f87171", "#64748b"]
+        backgroundColor: ["#197375", "#c93828", "#f3ede2", "#2b9496", "#ef6b5b", "#b7cfc9", "#6c767e"]
       }]
     },
     options: {
       maintainAspectRatio: false,
       plugins: {
-        title: { display: true, text: title, color: "#e8eef2" },
-        legend: { display: type === "doughnut", labels: { color: "#9fb0ba" } }
+        title: { display: true, text: title, color: "#f3ede2" },
+        legend: { display: type === "doughnut", labels: { color: "#cfc7b6" } }
       },
       scales: type === "bar" ? {
-        y: { beginAtZero: true, ticks: { precision: 0, color: "#7a8b96" }, grid: { color: "#1f282e" } },
-        x: { ticks: { color: "#7a8b96" }, grid: { display: false } }
+        y: { beginAtZero: true, ticks: { precision: 0, color: "#a9b2b8" }, grid: { color: "#272e36" } },
+        x: { ticks: { color: "#a9b2b8" }, grid: { display: false } }
       } : {}
     }
   });
@@ -385,58 +397,59 @@ async function clearAll() {
 </script>
 <style>
 *, *::before, *::after {box-sizing: border-box;}
-body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-family: "Inter", system-ui, -apple-system, sans-serif; font-size: 0.95em; background: #0e1215; color: #e8eef2;}
-.notice {background: #141a1e; border-bottom: 1px solid #222c32; padding: 9px 16px; font-size: 0.83em; color: #94a3b8;}
+body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-family: "Inter", system-ui, -apple-system, sans-serif; font-size: 0.95em; background: #111417; color: #f3ede2;}
+.notice {background: #171c20; border-bottom: 1px solid #283037; padding: 9px 16px; font-size: 0.83em; color: #cfc7b6;}
 .notice-inner {max-width: 1120px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 12px;}
-.notice strong {color: #f1f5f9; font-weight: 600;}
-.notice-close {width: auto; background: transparent; color: #94a3b8; padding: 2px 7px; font-size: 1.1em; line-height: 1; border-radius: 6px;}
-.notice-close:hover {background: #222c32; color: #f1f5f9;}
-.top {background: linear-gradient(180deg, #13191e 0%, #0e1215 100%); border-bottom: 1px solid #1f282e; padding: 22px 16px;}
+.notice strong {color: #f3ede2; font-weight: 600;}
+.notice-close {width: auto; background: transparent; color: #cfc7b6; padding: 2px 7px; font-size: 1.1em; line-height: 1; border-radius: 6px;}
+.notice-close:hover {background: #283037; color: #f3ede2;}
+.top {background: linear-gradient(135deg, #13181c 0%, #103234 100%); border-bottom: 2px solid #c93828; padding: 22px 16px;}
 .top-inner {max-width: 1120px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;}
-.top h1 {margin: 0; font-size: 1.38em; font-weight: 600; color: #f1f5f9; letter-spacing: -0.02em;}
-.top a {color: #5eead4; font-size: 0.86em; text-decoration: none;}
-.top a:hover {text-decoration: underline;}
-.id-bar {background: #141a1e; border: 1px solid #222c32; border-radius: 11px; padding: 7px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;}
-.id-bar label {font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.06em; color: #7a8b96;}
-.id-bar input {width: 140px; padding: 6px 10px; border-radius: 7px; border: 1px solid #2a363d; background: #0e1215; color: #f1f5f9; font-weight: 600; letter-spacing: 0.05em;}
-.id-bar button {width: auto; padding: 6px 12px; font-size: 0.84em; background: #166967; color: #f1f5f9; font-weight: 600;}
-.id-bar button:hover {background: #1c807d;}
-.id-bar button.ghost {background: transparent; color: #94a3b8; border: 1px solid #2a363d;}
-.id-bar button.ghost:hover {color: #f1f5f9; border-color: #4b5d67;}
-.sync-pill {font-size: 0.76em; padding: 4px 9px; border-radius: 999px; background: #1d252b; color: #94a3b8;}
-.sync-pill.ok {background: rgba(22, 105, 103, 0.28); color: #5eead4;}
-.sync-pill.demo {background: rgba(241, 245, 249, 0.1); color: #e2e8f0;}
-.sync-pill.warn {background: rgba(201, 59, 43, 0.22); color: #fca5a5;}
+.top h1 {margin: 0; font-size: 1.38em; font-weight: 600; color: #f3ede2; letter-spacing: -0.02em;}
+.top a {color: #f3ede2; font-size: 0.86em; text-decoration: none; border-bottom: 1px solid #c93828; padding-bottom: 1px;}
+.top a:hover {color: #ef6b5b;}
+.id-bar {background: rgba(17, 20, 23, 0.82); border: 1px solid rgba(243, 237, 226, 0.22); border-radius: 11px; padding: 7px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;}
+.id-bar label {font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.06em; color: #cfc7b6;}
+.id-bar input {width: 140px; padding: 6px 10px; border-radius: 7px; border: 1px solid rgba(243, 237, 226, 0.28); background: #111417; color: #f3ede2; font-weight: 600; letter-spacing: 0.05em;}
+.id-bar button {width: auto; padding: 6px 12px; font-size: 0.84em; background: #125859; color: #f3ede2; font-weight: 600;}
+.id-bar button:hover {background: #197375;}
+.id-bar button.ghost {background: transparent; color: #f3ede2; border: 1px solid rgba(243, 237, 226, 0.3);}
+.id-bar button.ghost:hover {background: rgba(243, 237, 226, 0.1);}
+.sync-pill {font-size: 0.76em; padding: 4px 9px; border-radius: 999px; background: #22292f; color: #cfc7b6;}
+.sync-pill.ok {background: rgba(18, 88, 89, 0.55); color: #f3ede2; border: 1px solid #2b9496;}
+.sync-pill.demo {background: rgba(243, 237, 226, 0.14); color: #f3ede2; border: 1px solid rgba(243, 237, 226, 0.28);}
+.sync-pill.warn {background: rgba(201, 56, 40, 0.3); color: #f3ede2; border: 1px solid #c93828;}
 .wrap {flex: 1; width: 100%; max-width: 1120px; margin: 0 auto; padding: 20px 14px 30px; display: grid; gap: 18px;}
-.card {background: #141a1e; border: 1px solid #222c32; border-radius: 14px; padding: 20px; min-width: 0;}
-.card h2 {margin: 0 0 12px; font-size: 1em; color: #f1f5f9;}
+.card {background: #181c21; border: 1px solid #272e36; border-radius: 14px; padding: 20px; min-width: 0;}
+.card h2 {margin: 0 0 12px; font-size: 1em; color: #f3ede2;}
 .stats {display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;}
-.stat {background: #141a1e; border: 1px solid #222c32; border-left: 3px solid #1c807d; border-radius: 12px; padding: 14px 16px;}
-.stat .label {display: block; font-size: 0.76em; color: #7a8b96; margin-bottom: 5px;}
-.stat strong {font-size: 1.24em; color: #f1f5f9; font-weight: 600;}
+.stat {background: #181c21; border: 1px solid #272e36; border-left: 3px solid #197375; border-radius: 12px; padding: 14px 16px;}
+.stat:nth-child(even) {border-left-color: #c93828;}
+.stat .label {display: block; font-size: 0.76em; color: #cfc7b6; margin-bottom: 5px;}
+.stat strong {font-size: 1.24em; color: #f3ede2; font-weight: 600;}
 .tablewrap {overflow-x: auto;}
 table {width: 100%; border-collapse: collapse; font-size: 0.88em;}
-th, td {padding: 9px 8px; text-align: left; border-bottom: 1px solid #1f282e; vertical-align: middle;}
-th {background: #0e1215; color: #7a8b96; font-weight: 600;}
-progress {width: 100%; height: 11px; accent-color: #1c807d;}
+th, td {padding: 9px 8px; text-align: left; border-bottom: 1px solid #272e36; vertical-align: middle;}
+th {background: #111417; color: #cfc7b6; font-weight: 600;}
+progress {width: 100%; height: 11px; accent-color: #197375;}
 .counts {display: grid; grid-template-columns: 1fr; gap: 16px;}
 .charts {display: grid; grid-template-columns: 1fr; gap: 16px;}
 .chartbox {position: relative; height: 240px;}
 .filters {display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 10px;}
-.filters label {display: block; font-size: 0.85em; margin-bottom: 4px; color: #9fb0ba;}
-select, button {font: inherit; padding: 10px; border: 1px solid #2a363d; border-radius: 8px; background: #0e1215; color: #f1f5f9;}
-button {border: 0; background: #166967; color: #f1f5f9; cursor: pointer; width: 100%; font-weight: 600;}
-button:hover {background: #1c807d;}
-button.danger {background: #c93b2b; color: #f1f5f9;}
-button.danger:hover {background: #b03022;}
-button.secondary {background: #192126; color: #cbd5e1; border: 1px solid #2a363d;}
-button.secondary:hover {background: #222c33;}
-button.del-row {width: auto; padding: 5px 10px; font-size: 0.78em; background: rgba(201, 59, 43, 0.18); color: #fca5a5;}
-button.del-row:hover {background: rgba(201, 59, 43, 0.3);}
+.filters label {display: block; font-size: 0.85em; margin-bottom: 4px; color: #cfc7b6;}
+select, button {font: inherit; padding: 10px; border: 1px solid #2e3740; border-radius: 8px; background: #111417; color: #f3ede2;}
+button {border: 0; background: #125859; color: #f3ede2; cursor: pointer; width: 100%; font-weight: 600;}
+button:hover {background: #197375;}
+button.danger {background: #c93828; color: #f3ede2;}
+button.danger:hover {background: #b02e20;}
+button.secondary {background: #f3ede2; color: #111417; font-weight: 600;}
+button.secondary:hover {background: #e2d9c8;}
+button.del-row {width: auto; padding: 5px 10px; font-size: 0.78em; background: rgba(201, 56, 40, 0.22); color: #f3ede2; border: 1px solid #c93828;}
+button.del-row:hover {background: #c93828;}
 .data-actions {display: grid; grid-template-columns: 1fr 1fr; gap: 10px;}
-select:focus, button:focus, a:focus, input:focus {outline: 2px solid #1c807d; outline-offset: 2px;}
-.muted {color: #7a8b96; font-size: 0.85em; margin: 0 0 10px;}
-footer {padding: 16px; text-align: center; font-size: 0.78em; color: #52616b;}
+select:focus, button:focus, a:focus, input:focus {outline: 2px solid #197375; outline-offset: 2px;}
+.muted {color: #a9b2b8; font-size: 0.85em; margin: 0 0 10px;}
+footer {padding: 16px; text-align: center; font-size: 0.78em; color: #7e8890;}
 @media (min-width: 700px) {
   .stats {grid-template-columns: repeat(4, 1fr);}
   .counts {grid-template-columns: repeat(3, 1fr);}
@@ -463,7 +476,7 @@ footer {padding: 16px; text-align: center; font-size: 0.78em; color: #52616b;}
   </div>
   <div class="id-bar">
     <label for="studentIdInput">UFAZ ID</label>
-    <input type="text" id="studentIdInput" inputmode="numeric" maxlength="10" placeholder="XXX XX XXX">
+    <input type="text" id="studentIdInput" inputmode="numeric" maxlength="10" placeholder="000 00 000">
     <button type="button" onclick="applyStudentId()">load</button>
     <button type="button" class="ghost" onclick="exitToDemo()">demo</button>
     <span class="sync-pill demo" id="syncStatus">demo mode</span>
