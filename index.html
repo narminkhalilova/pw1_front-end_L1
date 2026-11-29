@@ -5,73 +5,149 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="web form to record an accompanied driving experience">
 <meta name="author" content="Narmin Khalilova">
-<title>DriveQuest — Driving Experience Assistant</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<title>driving experience assistant</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/moment@2.30.1/moment.min.js"></script>
 <script>
-/* lookup tables, yeah we hardcoded them, don't judge */
-let listeWeather = [
-  {"idWeather":"1","weather":"sunny","icon":"☀️"},
-  {"idWeather":"2","weather":"rainy","icon":"🌧️"},
-  {"idWeather":"3","weather":"cloudy","icon":"☁️"},
-  {"idWeather":"4","weather":"windy","icon":"💨"},
-  {"idWeather":"5","weather":"foggy","icon":"🌫️"},
-  {"idWeather":"6","weather":"snowy","icon":"❄️"},
-  {"idWeather":"7","weather":"stormy","icon":"⛈️"}
-];
-let listeRoads = [
-  {"idRoad":"1","roadType":"city","icon":"🏙️"},
-  {"idRoad":"2","roadType":"highway","icon":"🛣️"},
-  {"idRoad":"3","roadType":"mountain","icon":"⛰️"},
-  {"idRoad":"4","roadType":"countryside","icon":"🌾"}
-];
-let listeManoeuvres = [
-  {"idManoeuvre":"1","manoeuvre":"parking","icon":"🅿️"},
-  {"idManoeuvre":"2","manoeuvre":"reversing","icon":"🔄"},
-  {"idManoeuvre":"3","manoeuvre":"roundabout","icon":"⭕"},
-  {"idManoeuvre":"4","manoeuvre":"hill start","icon":"📐"},
-  {"idManoeuvre":"5","manoeuvre":"overtaking","icon":"⚡"},
-  {"idManoeuvre":"6","manoeuvre":"emergency stop","icon":"🛑"}
-];
+// lookup lists
+let listeWeather = [{"idWeather":"1","weather":"sunny","valideWeather":"1"},{"idWeather":"2","weather":"rainy","valideWeather":"1"},{"idWeather":"3","weather":"cloudy","valideWeather":"1"},{"idWeather":"4","weather":"windy","valideWeather":"1"},{"idWeather":"5","weather":"foggy","valideWeather":"1"},{"idWeather":"6","weather":"snowy","valideWeather":"1"},{"idWeather":"7","weather":"stormy","valideWeather":"1"}];
+let listeRoads = [{"idRoad":"1","roadType":"city"},{"idRoad":"2","roadType":"highway"},{"idRoad":"3","roadType":"mountain"},{"idRoad":"4","roadType":"countryside"}];
+let listeManoeuvres = [{"idManoeuvre":"1","manoeuvre":"parking"},{"idManoeuvre":"2","manoeuvre":"reversing"},{"idManoeuvre":"3","manoeuvre":"roundabout"},{"idManoeuvre":"4","manoeuvre":"hill start"},{"idManoeuvre":"5","manoeuvre":"overtaking"},{"idManoeuvre":"6","manoeuvre":"emergency stop"}];
 
-/* sacred localstorage key, touch it and everything disappears */
-let storageKey = "drivingExperiences";
+// storage & user state
+let activeIdKey = "ufazActiveStudentId";
+let currentStudentId = localStorage.getItem(activeIdKey) || "22423229";
+let experiencesCache = [];
 
-/* live gps state */
+// gps state
 let gpsWatchId = null;
 let gpsLastPosition = null;
 let gpsKm = 0;
 
-/* map route state */
+// map state
 let map = null;
-let pointA = null;
-let pointB = null;
-let markerA = null;
-let markerB = null;
+let startMarker = null;
+let endMarker = null;
 let routeLine = null;
+let mapPoints = [];
 
-/* grab trips from localstorage without crashing if someone edited it manually */
-function readExperiences() {
-  let stored = localStorage.getItem(storageKey);
-  if (!stored) return [];
+// format 8 digits as 224 23 229
+function formatStudentId(raw) {
+  let digits = String(raw || "").replace(/\D/g, "").slice(0, 8);
+  let p1 = digits.slice(0, 3);
+  let p2 = digits.slice(3, 5);
+  let p3 = digits.slice(5, 8);
+  return [p1, p2, p3].filter(Boolean).join(" ");
+}
+
+function cleanStudentId(raw) {
+  return String(raw || "").replace(/\D/g, "").slice(0, 8);
+}
+
+function localKeyFor(id) {
+  return "drivingExperiences_" + id;
+}
+
+// cloud sync endpoint per student id
+function cloudUrlFor(id) {
+  return `https://keyvalue.immanuel.co/api/KeyVal/GetValue/ufazdrive2026/${id}`;
+}
+
+function cloudSaveUrlFor(id, payload) {
+  return `https://keyvalue.immanuel.co/api/KeyVal/UpdateValue/ufazdrive2026/${id}/${encodeURIComponent(payload)}`;
+}
+
+// read local fallback
+function readLocal(id) {
   try {
-    let parsed = JSON.parse(stored);
-    return Array.isArray(parsed) ? parsed : null;
+    let raw = localStorage.getItem(localKeyFor(id));
+    if (!raw) return [];
+    let parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
   } catch (e) {
-    return null;
+    return [];
   }
 }
 
-/* yyyy-mm-dd in local time because UTC hates night drivers */
-function todayText() {
-  let now = new Date();
-  let m = String(now.getMonth() + 1).padStart(2, "0");
-  let d = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${m}-${d}`;
+function writeLocal(id, list) {
+  try {
+    localStorage.setItem(localKeyFor(id), JSON.stringify(list));
+  } catch (e) {}
 }
 
-/* math for trip duration, handles midnight crossovers like a pro */
+// sync load from cloud with local fallback
+async function loadStudentData(id) {
+  setSyncStatus("loading profile...", false);
+  let localData = readLocal(id);
+  try {
+    let res = await fetch(cloudUrlFor(id));
+    if (res.ok) {
+      let text = await res.json();
+      if (text && typeof text === "string" && text !== "null") {
+        let parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          experiencesCache = parsed;
+          writeLocal(id, parsed);
+          setSyncStatus(`synced (${parsed.length} trips)`, true);
+          refreshUI();
+          return;
+        }
+      }
+    }
+  } catch (e) {}
+  experiencesCache = localData;
+  setSyncStatus(`local mode (${localData.length} trips)`, true);
+  refreshUI();
+}
+
+// sync save to cloud + local
+async function saveStudentData(id, list) {
+  experiencesCache = list;
+  writeLocal(id, list);
+  setSyncStatus("saving...", false);
+  try {
+    let payload = JSON.stringify(list);
+    let res = await fetch(cloudSaveUrlFor(id, payload), { method: "POST" });
+    if (res.ok) {
+      setSyncStatus(`cloud synced (${list.length} trips)`, true);
+      return;
+    }
+  } catch (e) {}
+  setSyncStatus(`saved locally (${list.length} trips)`, true);
+}
+
+function setSyncStatus(text, ok) {
+  let badge = document.getElementById("syncStatus");
+  if (!badge) return;
+  badge.textContent = text;
+  badge.className = "sync-pill " + (ok ? "ok" : "busy");
+}
+
+// switch student id
+function applyStudentId() {
+  let input = document.getElementById("studentIdInput");
+  let clean = cleanStudentId(input.value);
+  if (clean.length !== 8) {
+    setSyncStatus("enter 8 digits", false);
+    input.focus();
+    return;
+  }
+  currentStudentId = clean;
+  localStorage.setItem(activeIdKey, clean);
+  input.value = formatStudentId(clean);
+  loadStudentData(clean);
+}
+
+// date helper
+function todayText() {
+  let now = new Date();
+  let month = String(now.getMonth() + 1).padStart(2, "0");
+  let day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+// duration over midnight
 function tripMinutes(startText, endText) {
   if (typeof moment != "undefined") {
     let start = moment(startText, "HH:mm");
@@ -79,217 +155,180 @@ function tripMinutes(startText, endText) {
     if (end.isBefore(start)) end.add(1, "day");
     return end.diff(start, "minutes");
   }
-  let s = startText.split(":").map(Number);
-  let e = endText.split(":").map(Number);
-  let mins = (e[0] * 60 + e[1]) - (s[0] * 60 + s[1]);
-  return mins <= 0 ? mins + 1440 : mins;
+  let start = startText.split(":").map(Number);
+  let end = endText.split(":").map(Number);
+  let minutes = (end[0] * 60 + end[1]) - (start[0] * 60 + start[1]);
+  return minutes <= 0 ? minutes + 1440 : minutes;
 }
 
-/* turns boring minutes into "1 h 45 min" */
 function formatMinutes(minutes) {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-/* ego booster: gives you a fancy title based on total km */
-function getDriverRank(km) {
-  if (km >= 3000) return { title: "🏆 3000 km Road Legend", next: "Goal crushed!" };
-  if (km >= 2000) return { title: "🔥 Highway Commander", next: `${(3000 - km).toFixed(1)} km to Legend` };
-  if (km >= 1000) return { title: "🚀 Asphalt Explorer", next: `${(2000 - km).toFixed(1)} km to Commander` };
-  if (km >= 300)  return { title: "🧭 Confident Cruiser", next: `${(1000 - km).toFixed(1)} km to Explorer` };
-  return { title: "🌱 Learner Permit Rookie", next: `${(300 - km).toFixed(1)} km to Cruiser` };
+// badges logic
+function renderBadges(list) {
+  let box = document.getElementById("badgesBox");
+  let total = list.reduce((sum, x) => sum + (parseFloat(x.distance) || 0), 0);
+  let hasNight = list.some(x => {
+    let h = Number((x.startingTime || "12:00").split(":")[0]);
+    return h >= 21 || h <= 5;
+  });
+  let hasBadWeather = list.some(x => ["2", "5", "6", "7"].includes(String(x.idWeather)));
+  let badges = [
+    { label: "First Drive", active: list.length >= 1 },
+    { label: "100 km Club", active: total >= 100 },
+    { label: "Night Owl", active: hasNight },
+    { label: "All-Weather", active: hasBadWeather },
+    { label: "3000 km Pro", active: total >= 3000 }
+  ];
+  box.innerHTML = "";
+  badges.forEach(b => {
+    let span = document.createElement("span");
+    span.className = "badge" + (b.active ? " active" : "");
+    span.textContent = b.label;
+    box.appendChild(span);
+  });
 }
 
-/* updates the progress bar, rank badge, and total counter */
+function refreshUI() {
+  showTotal(experiencesCache);
+  showLast(experiencesCache);
+  renderBadges(experiencesCache);
+}
+
+// progress bar
 function showTotal(list) {
   let totalBox = document.getElementById("total");
-  if (list === null) {
-    totalBox.textContent = "saved data got corrupted, rip";
-    return;
-  }
-  let total = list.reduce((sum, item) => {
-    let v = parseFloat(item.distance);
-    return (!isNaN(v) && v > 0) ? sum + v : sum;
-  }, 0);
-
-  let pct = Math.min(100, (total / 3000) * 100);
-  document.getElementById("progressFill").style.width = `${pct}%`;
-  document.getElementById("progressPct").textContent = `${pct.toFixed(1)}%`;
-  totalBox.textContent = `${total.toFixed(1)} km of 3000 km · ${list.length} trips logged`;
-
-  let rank = getDriverRank(total);
-  document.getElementById("rankTitle").textContent = rank.title;
-  document.getElementById("rankNext").textContent = rank.next;
+  let total = 0;
+  list.forEach(item => {
+    let val = parseFloat(item.distance);
+    if (!isNaN(val) && val > 0) total += val;
+  });
+  let pct = Math.min(100, (total / 3000) * 100).toFixed(1);
+  document.getElementById("progress").value = total;
+  document.getElementById("pctText").textContent = `${pct}%`;
+  totalBox.textContent = `${total.toFixed(1)} km of 3000 km • ${list.length} trips`;
 }
 
-/* renders the last saved trip card safely */
+// last trip card
 function showLast(list) {
   let box = document.getElementById("lastTrip");
-  let meta = document.getElementById("lastTripMeta");
   if (!list || list.length === 0) {
-    box.textContent = "No trips yet. Time to hit the road.";
-    meta.textContent = "";
+    box.textContent = "no trip saved yet for this id";
     return;
   }
   let last = list[list.length - 1];
-  let w = listeWeather.find(el => el.idWeather == last.idWeather);
-  let r = listeRoads.find(el => el.idRoad == last.idRoad);
-  let m = listeManoeuvres.find(el => el.idManoeuvre == last.idManoeuvre);
+  let weather = listeWeather.find(e => e.idWeather == last.idWeather);
+  let road = listeRoads.find(e => e.idRoad == last.idRoad);
+  let manoeuvre = listeManoeuvres.find(e => e.idManoeuvre == last.idManoeuvre);
   let dist = parseFloat(last.distance) || 0;
-
-  box.textContent = `${dist.toFixed(1)} km · ${formatMinutes(tripMinutes(last.startingTime, last.endingTime))}`;
-  meta.textContent = `${last.date} (${last.startingTime}–${last.endingTime}) · ${w ? w.icon + " " + w.weather : "?"} · ${r ? r.icon + " " + r.roadType : "?"} · ${m ? m.icon + " " + m.manoeuvre : "?"}`;
+  box.textContent = `${last.date} • ${last.startingTime}-${last.endingTime} (${formatMinutes(tripMinutes(last.startingTime, last.endingTime))}) • ${dist.toFixed(1)} km • ${weather ? weather.weather : "?"} • ${road ? road.roadType : "?"} • ${manoeuvre ? manoeuvre.manoeuvre : "?"}`;
 }
 
-/* switches between map route planner and live gps tracker */
-function switchTrackerMode(mode) {
-  document.getElementById("tabMap").classList.toggle("active", mode === "map");
-  document.getElementById("tabGps").classList.toggle("active", mode === "gps");
-  document.getElementById("panelMap").hidden = (mode !== "map");
-  document.getElementById("panelGps").hidden = (mode !== "gps");
-  if (mode === "map" && map) {
-    setTimeout(() => map.invalidateSize(), 60);
-  }
-}
-
-/* initializes leaflet map centered on Baku (UFAZ vibes) */
-function initMap() {
-  if (typeof L === "undefined") {
-    document.getElementById("mapStatus").textContent = "Map library didn't load (check internet).";
-    return;
-  }
-  map = L.map("routeMap").setView([40.3795, 49.8485], 13);
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-    attribution: "&copy; OpenStreetMap &copy; CARTO",
-    maxZoom: 19
-  }).addTo(map);
-
-  map.on("click", function (e) {
-    if (!pointA) {
-      setPointA(e.latlng);
-    } else if (!pointB) {
-      setPointB(e.latlng);
-      calculateRoadRoute();
-    } else {
-      clearMapRoute();
-      setPointA(e.latlng);
-    }
-  });
-}
-
-function makePinIcon(letter, bg) {
-  return L.divIcon({
-    className: "custom-pin",
-    html: `<div style="background:${bg};color:#fff;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:12px;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3);">${letter}</div>`,
-    iconSize: [26, 26],
-    iconAnchor: [13, 13]
-  });
-}
-
-function setPointA(latlng) {
-  pointA = latlng;
-  if (markerA) map.removeLayer(markerA);
-  markerA = L.marker(latlng, { icon: makePinIcon("A", "#5b5276") }).addTo(map);
-  document.getElementById("mapStatus").textContent = "Point A set! Now click anywhere for Point B.";
-}
-
-function setPointB(latlng) {
-  pointB = latlng;
-  if (markerB) map.removeLayer(markerB);
-  markerB = L.marker(latlng, { icon: makePinIcon("B", "#9b2c2c") }).addTo(map);
-}
-
-/* uses device gps to drop Point A right where you're standing */
-function useCurrentLocationAsA() {
-  let status = document.getElementById("mapStatus");
-  if (!window.isSecureContext || !navigator.geolocation) {
-    status.textContent = "GPS blocked (needs HTTPS) or unsupported.";
-    return;
-  }
-  status.textContent = "Locating you...";
-  navigator.geolocation.getCurrentPosition(
-    pos => {
-      let ll = L.latLng(pos.coords.latitude, pos.coords.longitude);
-      if (pointB) clearMapRoute();
-      setPointA(ll);
-      map.setView(ll, 15);
-    },
-    () => { status.textContent = "Couldn't get GPS fix. Just click on the map instead."; },
-    { enableHighAccuracy: true, timeout: 10000 }
-  );
-}
-
-/* asks OSRM for real road distance between A and B */
-async function calculateRoadRoute() {
-  let status = document.getElementById("mapStatus");
-  status.textContent = "Calculating road route...";
-  try {
-    let url = `https://router.project-osrm.org/route/v1/driving/${pointA.lng},${pointA.lat};${pointB.lng},${pointB.lat}?overview=full&geometries=geojson`;
-    let res = await fetch(url);
-    let data = await res.json();
-    if (data.code !== "Ok" || !data.routes || !data.routes.length) {
-      throw new Error("No road found");
-    }
-    let route = data.routes[0];
-    let km = (route.distance / 1000).toFixed(1);
-    let coords = route.geometry.coordinates.map(c => [c[1], c[0]]);
-
-    if (routeLine) map.removeLayer(routeLine);
-    routeLine = L.polyline(coords, { color: "#6d5dfc", weight: 5, opacity: 0.85 }).addTo(map);
-    map.fitBounds(routeLine.getBounds(), { padding: [25, 25] });
-
-    document.getElementById("mapKm").textContent = km;
-    document.getElementById("distance").value = km;
-    status.textContent = `Route ready: ${km} km (~${Math.round(route.duration / 60)} min). Filled into form!`;
-  } catch (err) {
-    /* fallback to straight line if OSRM server takes a nap */
-    let straightKm = haversineKm(pointA.lat, pointA.lng, pointB.lat, pointB.lng).toFixed(1);
-    if (routeLine) map.removeLayer(routeLine);
-    routeLine = L.polyline([pointA, pointB], { color: "#8a7fa6", weight: 4, dashArray: "6,6" }).addTo(map);
-    document.getElementById("mapKm").textContent = straightKm;
-    document.getElementById("distance").value = straightKm;
-    status.textContent = `Routing server sleepy, used direct distance: ${straightKm} km.`;
-  }
-}
-
-function clearMapRoute() {
-  pointA = null;
-  pointB = null;
-  if (markerA) { map.removeLayer(markerA); markerA = null; }
-  if (markerB) { map.removeLayer(markerB); markerB = null; }
-  if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
-  document.getElementById("mapKm").textContent = "0.0";
-  document.getElementById("mapStatus").textContent = "Click on the map to set start (A) and destination (B).";
-}
-
-/* good old spherical earth distance math */
+// haversine fallback
 function haversineKm(lat1, lon1, lat2, lon2) {
-  let R = 6371;
+  let r = 6371;
   let toRad = Math.PI / 180;
   let dLat = (lat2 - lat1) * toRad;
   let dLon = (lon2 - lon1) * toRad;
   let a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return r * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-/* live gps start/pause toggle */
+// tab switch between route map and live gps
+function switchMode(mode) {
+  document.getElementById("panelMap").hidden = mode !== "map";
+  document.getElementById("panelGps").hidden = mode !== "gps";
+  document.getElementById("tabMap").classList.toggle("active", mode === "map");
+  document.getElementById("tabGps").classList.toggle("active", mode === "gps");
+  if (mode === "map" && map) {
+    setTimeout(() => map.invalidateSize(), 100);
+  }
+}
+
+// init leaflet map centered on baku
+function initMap() {
+  if (typeof L === "undefined") {
+    document.getElementById("mapStatus").textContent = "map library offline, enter distance manually";
+    return;
+  }
+  map = L.map("routeMap").setView([40.3777, 49.8518], 13);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap"
+  }).addTo(map);
+
+  map.on("click", async function (e) {
+    if (mapPoints.length >= 2) {
+      clearMapRoute();
+    }
+    mapPoints.push(e.latlng);
+    if (mapPoints.length === 1) {
+      startMarker = L.marker(e.latlng).addTo(map).bindPopup("Start").openPopup();
+      document.getElementById("mapStatus").textContent = "point A set. click destination point B";
+    } else if (mapPoints.length === 2) {
+      endMarker = L.marker(e.latlng).addTo(map).bindPopup("Destination").openPopup();
+      await calculateRoadRoute(mapPoints[0], mapPoints[1]);
+    }
+  });
+}
+
+// query osrm road distance between two map clicks
+async function calculateRoadRoute(p1, p2) {
+  let status = document.getElementById("mapStatus");
+  status.textContent = "calculating road route...";
+  try {
+    let url = `https://router.project-osrm.org/route/v1/driving/${p1.lng},${p1.lat};${p2.lng},${p2.lat}?overview=full&geometries=geojson`;
+    let res = await fetch(url);
+    let data = await res.json();
+    if (data.code === "Ok" && data.routes && data.routes.length > 0) {
+      let route = data.routes[0];
+      let km = route.distance / 1000;
+      let coords = route.geometry.coordinates.map(c => [c[1], c[0]]);
+      routeLine = L.polyline(coords, { color: "#5b5276", weight: 5 }).addTo(map);
+      map.fitBounds(routeLine.getBounds(), { padding: [25, 25] });
+      document.getElementById("mapKm").textContent = km.toFixed(1);
+      document.getElementById("distance").value = km.toFixed(1);
+      status.textContent = `road route ready: ${km.toFixed(1)} km copied to form`;
+      return;
+    }
+  } catch (e) {}
+  // straight line fallback if osrm fails
+  let km = haversineKm(p1.lat, p1.lng, p2.lat, p2.lng);
+  routeLine = L.polyline([p1, p2], { color: "#7b7096", weight: 4, dashArray: "6, 6" }).addTo(map);
+  document.getElementById("mapKm").textContent = km.toFixed(1);
+  document.getElementById("distance").value = km.toFixed(1);
+  status.textContent = `direct distance: ${km.toFixed(1)} km (routing server busy)`;
+}
+
+function clearMapRoute() {
+  mapPoints = [];
+  if (startMarker) { map.removeLayer(startMarker); startMarker = null; }
+  if (endMarker) { map.removeLayer(endMarker); endMarker = null; }
+  if (routeLine) { map.removeLayer(routeLine); routeLine = null; }
+  document.getElementById("mapKm").textContent = "0.0";
+  document.getElementById("mapStatus").textContent = "click two points on the map to measure road distance";
+}
+
+// live gps tracker
 function toggleGps() {
   let status = document.getElementById("gpsStatus");
   if (gpsWatchId !== null) {
     let measured = gpsKm.toFixed(1);
     stopGps();
-    status.textContent = `Paused at ${measured} km. Resume or save the form.`;
+    status.textContent = `paused at ${measured} km`;
     return;
   }
   if (!window.isSecureContext) {
-    status.textContent = "GPS needs HTTPS or localhost (browsers hate file://).";
+    status.textContent = "gps requires HTTPS or localhost";
     return;
   }
   if (!navigator.geolocation) {
-    status.textContent = "Your browser doesn't speak GPS.";
+    status.textContent = "gps not supported in this browser";
     return;
   }
   gpsLastPosition = null;
-  status.textContent = "Hunting for satellites...";
+  status.textContent = "waiting for gps fix...";
   let btn = document.getElementById("gpsButton");
   btn.textContent = "pause gps";
   btn.classList.add("danger");
@@ -303,14 +342,14 @@ function toggleGps() {
 function onGpsPosition(position) {
   let status = document.getElementById("gpsStatus");
   if (position.coords.accuracy > 100) {
-    status.textContent = `Weak signal (±${Math.round(position.coords.accuracy)} m), waiting...`;
+    status.textContent = `low signal (accuracy ${Math.round(position.coords.accuracy)} m)`;
     return;
   }
   let here = position.coords;
   if (gpsLastPosition !== null) {
-    let delta = haversineKm(gpsLastPosition.latitude, gpsLastPosition.longitude, here.latitude, here.longitude);
-    if (delta >= 0.005) {
-      gpsKm += delta;
+    let deltaKm = haversineKm(gpsLastPosition.latitude, gpsLastPosition.longitude, here.latitude, here.longitude);
+    if (deltaKm >= 0.005) {
+      gpsKm += deltaKm;
       gpsLastPosition = here;
     }
   } else {
@@ -318,12 +357,12 @@ function onGpsPosition(position) {
   }
   document.getElementById("gpsKm").textContent = gpsKm.toFixed(1);
   document.getElementById("distance").value = gpsKm.toFixed(1);
-  status.textContent = `Tracking live (accuracy ±${Math.round(here.accuracy)} m)`;
+  status.textContent = `tracking (±${Math.round(here.accuracy)} m)`;
 }
 
 function onGpsError(error) {
-  let msg = { 1: "Permission denied", 2: "Position unavailable", 3: "Signal timeout" };
-  document.getElementById("gpsStatus").textContent = "GPS error: " + (msg[error.code] || error.message);
+  let reasons = { 1: "permission denied", 2: "location unavailable", 3: "signal timeout" };
+  document.getElementById("gpsStatus").textContent = "gps error: " + (reasons[error.code] || error.message);
   stopGps();
 }
 
@@ -340,30 +379,14 @@ function resetGpsCard() {
   stopGps();
   gpsKm = 0;
   document.getElementById("gpsKm").textContent = "0.0";
-  document.getElementById("gpsStatus").textContent = "Press start, drive, watch the numbers go up.";
+  document.getElementById("gpsStatus").textContent = "press start, then drive";
 }
 
-/* tiny celebratory confetti burst when a trip gets saved */
-function popConfetti() {
-  const colors = ["#5b5276", "#8a7fa6", "#6d5dfc", "#f59e0b", "#10b981"];
-  for (let i = 0; i < 28; i++) {
-    let dot = document.createElement("span");
-    dot.className = "confetti";
-    dot.style.left = (20 + Math.random() * 60) + "vw";
-    dot.style.background = colors[i % colors.length];
-    dot.style.setProperty("--dx", (Math.random() * 200 - 100) + "px");
-    dot.style.setProperty("--rot", (Math.random() * 720) + "deg");
-    document.body.appendChild(dot);
-    setTimeout(() => dot.remove(), 1100);
-  }
-}
-
-/* validates everything and saves the new trip */
-function saveDrivingExperience() {
+// save new trip
+async function saveDrivingExperience() {
   let form = document.getElementById("drivingForm");
   let message = document.getElementById("message");
   message.textContent = "";
-  message.className = "message";
 
   if (!form.reportValidity()) return;
 
@@ -376,246 +399,120 @@ function saveDrivingExperience() {
   let idManoeuvre = document.getElementById("idManoeuvre").value;
 
   if (startingTime === endingTime) {
-    message.textContent = "Teleportation isn't allowed: start and end times match.";
-    message.classList.add("err");
+    message.textContent = "start and end time cannot be the same";
     return;
   }
   if (isNaN(distanceVal) || distanceVal <= 0) {
-    message.textContent = "Zero km doesn't count as driving, nice try.";
-    message.classList.add("err");
+    message.textContent = "distance must be greater than 0 km";
     return;
   }
 
-  let list = readExperiences();
-  if (list === null) {
-    message.textContent = "Storage data is broken, aborting save.";
-    message.classList.add("err");
-    return;
-  }
-
+  let list = [...experiencesCache];
   let lastId = list.length > 0 ? (Number(list[list.length - 1].idDrive) || 0) : 0;
   let distance = distanceVal.toFixed(1);
+
   let newExperience = {
-    "idDrive": String(lastId + 1),
-    "date": date,
-    "startingTime": startingTime,
-    "endingTime": endingTime,
-    "distance": distance,
-    "idWeather": idWeather,
-    "idRoad": idRoad,
-    "idManoeuvre": idManoeuvre
+    idDrive: String(lastId + 1),
+    date: date,
+    startingTime: startingTime,
+    endingTime: endingTime,
+    distance: distance,
+    idWeather: idWeather,
+    idRoad: idRoad,
+    idManoeuvre: idManoeuvre
   };
 
   list.push(newExperience);
-  try {
-    localStorage.setItem(storageKey, JSON.stringify(list));
-  } catch (e) {
-    message.textContent = "Browser refused to save (storage full or private mode).";
-    message.classList.add("err");
-    return;
-  }
+  await saveStudentData(currentStudentId, list);
 
   let minutes = tripMinutes(startingTime, endingTime);
   form.reset();
   document.getElementById("date").value = todayText();
   resetGpsCard();
   clearMapRoute();
-  showTotal(list);
-  showLast(list);
-  popConfetti();
-  message.textContent = `Saved trip #${newExperience.idDrive}: ${formatMinutes(minutes)}, ${distance} km!`;
-  message.classList.add("ok");
+  refreshUI();
+  message.className = "message ok";
+  message.textContent = `saved trip #${newExperience.idDrive}: ${formatMinutes(minutes)}, ${distance} km`;
 }
 
-/* boot everything up once the DOM is awake */
+// load sample trips for quick demo
+async function loadDemoTrips() {
+  let demo = [
+    { idDrive: "1", date: "2026-11-10", startingTime: "08:30", endingTime: "09:15", distance: "18.4", idWeather: "1", idRoad: "1", idManoeuvre: "3" },
+    { idDrive: "2", date: "2026-11-14", startingTime: "17:10", endingTime: "18:30", distance: "54.2", idWeather: "3", idRoad: "2", idManoeuvre: "5" },
+    { idDrive: "3", date: "2026-11-19", startingTime: "21:40", endingTime: "22:25", distance: "26.0", idWeather: "2", idRoad: "1", idManoeuvre: "1" },
+    { idDrive: "4", date: "2026-11-23", startingTime: "11:00", endingTime: "12:45", distance: "72.5", idWeather: "4", idRoad: "3", idManoeuvre: "4" }
+  ];
+  await saveStudentData(currentStudentId, demo);
+  refreshUI();
+}
+
 document.onreadystatechange = function () {
   if (document.readyState === "complete") {
     let dateInput = document.getElementById("date");
     dateInput.max = todayText();
     dateInput.value = todayText();
-    let list = readExperiences();
-    showTotal(list);
-    showLast(list);
+
+    let idInput = document.getElementById("studentIdInput");
+    idInput.value = formatStudentId(currentStudentId);
+    idInput.addEventListener("input", function () {
+      idInput.value = formatStudentId(idInput.value);
+    });
+
     initMap();
+    loadStudentData(currentStudentId);
   }
 };
 </script>
 <style>
 *, *::before, *::after {box-sizing: border-box;}
-:root {
-  --bg: #f3f0f8;
-  --surface: #ffffff;
-  --plum-dark: #3d3554;
-  --plum: #5b5276;
-  --plum-mid: #7b7096;
-  --plum-soft: #ece8f6;
-  --accent: #6d5dfc;
-  --text: #272233;
-  --muted: #69627a;
-  --border: #dfd9ec;
-  --danger: #b43232;
-  --ok: #1f7a4c;
-}
-body {
-  margin: 0;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Verdana, sans-serif;
-  font-size: 15px;
-  background: radial-gradient(circle at top right, #e9e3f5, var(--bg) 55%);
-  color: var(--text);
-}
-.top {
-  background: linear-gradient(135deg, var(--plum-dark), var(--plum) 55%, var(--plum-mid));
-  color: #ffffff;
-  text-align: center;
-  padding: 28px 16px 34px;
-  box-shadow: 0 4px 20px rgba(61, 53, 84, 0.18);
-}
-.top-badge {
-  display: inline-block;
-  background: rgba(255, 255, 255, 0.16);
-  backdrop-filter: blur(4px);
-  padding: 4px 12px;
-  border-radius: 999px;
-  font-size: 0.78em;
-  letter-spacing: 0.4px;
-  margin-bottom: 8px;
-}
-.top h1 {margin: 0; font-size: 1.55em; font-weight: 700; letter-spacing: -0.3px;}
-.top p {margin: 6px 0 0; font-size: 0.92em; opacity: 0.9;}
-
-.wrap {
-  flex: 1;
-  width: 100%;
-  max-width: 580px;
-  margin: -16px auto 0;
-  padding: 0 14px 28px;
-  display: grid;
-  gap: 16px;
-}
-.card {
-  background: var(--surface);
-  border: 1px solid rgba(223, 217, 236, 0.8);
-  border-radius: 16px;
-  box-shadow: 0 6px 24px rgba(45, 35, 75, 0.06);
-  padding: 20px;
-  transition: transform 0.18s ease, box-shadow 0.18s ease;
-}
-.card:hover {box-shadow: 0 10px 28px rgba(45, 35, 75, 0.09);}
-.card h2 {
-  margin: 0 0 14px;
-  font-size: 1.05em;
-  color: var(--plum-dark);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-fieldset {
-  min-width: 0;
-  margin: 0 0 14px;
-  padding: 12px 14px 4px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: #fcfbfe;
-}
-legend {padding: 0 8px; color: var(--plum); font-size: 0.85em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;}
-.row2 {display: grid; grid-template-columns: 1fr 1fr; gap: 10px;}
+body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-family: verdana, sans-serif; font-size: 0.96em; background: radial-gradient(circle at top right, #ebe6f5, #f4f2f7 45%); color: #2b2735;}
+.top {background: linear-gradient(135deg, #473f60 0%, #685d87 55%, #8478a3 100%); color: #ffffff; padding: 24px 16px 28px; box-shadow: 0 4px 20px rgba(71, 63, 96, 0.2);}
+.top-inner {max-width: 1040px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;}
+.top h1 {margin: 0; font-size: 1.45em; font-weight: 600; letter-spacing: -0.02em;}
+.top p {margin: 4px 0 0; font-size: 0.88em; opacity: 0.9;}
+.id-bar {background: rgba(255, 255, 255, 0.14); backdrop-filter: blur(8px); border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 12px; padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;}
+.id-bar label {font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.9;}
+.id-bar input {width: 135px; padding: 7px 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.4); background: rgba(255, 255, 255, 0.95); color: #2b2735; font-weight: 600; letter-spacing: 0.04em;}
+.id-bar button {width: auto; padding: 7px 12px; font-size: 0.88em; background: #ffffff; color: #4b4462; font-weight: 600;}
+.id-bar button:hover {background: #ece9f4;}
+.sync-pill {font-size: 0.78em; padding: 4px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.2); color: #ffffff;}
+.sync-pill.ok {background: rgba(167, 243, 208, 0.25); color: #ecfdf5;}
+.wrap {flex: 1; width: 100%; max-width: 1040px; margin: 0 auto; padding: 20px 14px 28px; display: grid; gap: 18px;}
+.card {background-color: #ffffff; border: 1px solid #eae6f2; border-radius: 14px; box-shadow: 0 4px 16px rgba(45, 35, 75, 0.06); padding: 20px;}
+.card h2 {margin: 0 0 14px; font-size: 1.05em; color: #4b4462; display: flex; justify-content: space-between; align-items: center;}
+fieldset {min-width: 0; margin: 0 0 14px; padding: 12px 14px 4px; border: 1px solid #e3dfec; border-radius: 10px;}
+legend {padding: 0 6px; color: #5b5276; font-size: 0.88em; font-weight: 600;}
+.grid-2 {display: grid; grid-template-columns: 1fr 1fr; gap: 10px;}
 .field {display: grid; gap: 5px; margin-bottom: 12px;}
-label {font-size: 0.88em; font-weight: 600; color: var(--plum-dark);}
-input, select {
-  width: 100%;
-  padding: 10px 12px;
-  border: 1px solid #cfc7e0;
-  border-radius: 10px;
-  background: #ffffff;
-  font: inherit;
-  color: var(--text);
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-input:focus, select:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(109, 93, 252, 0.15);
-}
-
-button {
-  width: 100%;
-  font: inherit;
-  font-weight: 600;
-  padding: 11px 14px;
-  border: 0;
-  border-radius: 10px;
-  background: linear-gradient(135deg, var(--plum), var(--plum-dark));
-  color: #ffffff;
-  cursor: pointer;
-  transition: transform 0.12s ease, opacity 0.15s ease;
-}
-button:hover {opacity: 0.94; transform: translateY(-1px);}
-button:active {transform: translateY(0);}
-button.danger {background: linear-gradient(135deg, #b43232, #8a2020);}
-button.secondary {background: var(--plum-soft); color: var(--plum-dark);}
-button.secondary:hover {background: #e1daf2;}
-
-/* mode tabs for map vs live gps */
-.tabs {display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: var(--plum-soft); padding: 4px; border-radius: 10px; margin-bottom: 12px;}
-.tab {padding: 8px; font-size: 0.85em; background: transparent; color: var(--plum-dark); border-radius: 8px; box-shadow: none;}
-.tab.active {background: #ffffff; color: var(--plum-dark); box-shadow: 0 2px 6px rgba(45, 35, 75, 0.1);}
-#routeMap {height: 220px; width: 100%; border-radius: 12px; border: 1px solid var(--border); z-index: 1;}
-.mapbar {display: flex; align-items: baseline; justify-content: space-between; margin: 10px 0 6px;}
-.btnrow {display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 8px;}
-
-.muted {color: var(--muted); font-size: 0.88em; margin: 6px 0 0; line-height: 1.4;}
-.big {font-size: 2.2em; font-weight: 700; color: var(--plum-dark); margin: 2px 0; line-height: 1.1;}
-.big span {font-size: 0.42em; font-weight: 500; color: var(--muted);}
-
-/* custom animated progress bar */
-.pbar {width: 100%; height: 14px; background: var(--plum-soft); border-radius: 999px; overflow: hidden; margin: 8px 0;}
-.pfill {height: 100%; width: 0%; background: linear-gradient(90deg, var(--plum), var(--accent)); border-radius: 999px; transition: width 0.5s cubic-bezier(.22,1,.36,1);}
-.rankbox {display: flex; justify-content: space-between; align-items: center; background: var(--plum-soft); padding: 8px 12px; border-radius: 10px; font-size: 0.85em; margin-bottom: 10px;}
-.rankbox strong {color: var(--plum-dark);}
-.rankbox span {color: var(--muted); font-size: 0.9em;}
-
-.message {min-height: 1.3em; margin: 10px 0 0; font-size: 0.9em; font-weight: 600;}
-.message.err {color: var(--danger);}
-.message.ok {color: var(--ok);}
-
-.cta-link {
-  display: block;
-  text-align: center;
-  margin-top: 14px;
-  padding: 10px;
-  border-radius: 10px;
-  background: var(--plum-soft);
-  color: var(--plum-dark);
-  text-decoration: none;
-  font-weight: 600;
-  font-size: 0.92em;
-  transition: background 0.15s;
-}
-.cta-link:hover {background: #e0d8f2;}
-
-footer {padding: 18px 14px; text-align: center; font-size: 0.8em; color: var(--muted);}
-
-/* confetti particles */
-.confetti {
-  position: fixed;
-  top: 45vh;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  pointer-events: none;
-  z-index: 9999;
-  animation: fly 1.05s ease-out forwards;
-}
-@keyframes fly {
-  to { transform: translate(var(--dx), -180px) rotate(var(--rot)); opacity: 0; }
-}
-
-@media (min-width: 920px) {
-  .wrap {max-width: 960px; grid-template-columns: 1.15fr 1fr; align-items: start;}
+label {font-size: 0.88em; color: #4b4462;}
+input, select {width: 100%; padding: 10px 11px; border: 1px solid #cfc9dc; border-radius: 8px; background-color: #fcfbfd; font: inherit; transition: border-color 0.15s;}
+input:focus, select:focus, button:focus, a:focus {outline: 2px solid #8a7fa6; outline-offset: 2px; border-color: #5b5276;}
+button {width: 100%; font: inherit; padding: 11px 14px; border: 0; border-radius: 9px; background: linear-gradient(135deg, #5b5276, #6e638d); color: #ffffff; cursor: pointer; font-weight: 600; transition: transform 0.1s, opacity 0.15s;}
+button:hover {opacity: 0.94;}
+button:active {transform: scale(0.99);}
+button.danger {background: #9b2c2c;}
+button.secondary {background: #ece9f4; color: #4b4462;}
+button.tiny {width: auto; padding: 5px 10px; font-size: 0.8em; background: #ece9f4; color: #4b4462;}
+.tabs {display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #f1eef7; padding: 4px; border-radius: 10px; margin-bottom: 12px;}
+.tabs button {background: transparent; color: #5b5276; padding: 8px; font-size: 0.88em;}
+.tabs button.active {background: #ffffff; color: #3d3652; box-shadow: 0 2px 6px rgba(45, 35, 75, 0.1);}
+#routeMap {height: 220px; width: 100%; border-radius: 10px; border: 1px solid #dcd6ea; z-index: 1;}
+.actions-row {display: grid; grid-template-columns: 2fr 1fr; gap: 8px; margin-top: 8px;}
+.muted {color: #6c6679; font-size: 0.88em; margin: 8px 0 0; line-height: 1.4;}
+.big {font-size: 2.2em; font-weight: 600; color: #4b4462; margin: 4px 0 0; line-height: 1.1;}
+.big span {font-size: 0.42em; font-weight: 400; color: #6c6679;}
+progress {width: 100%; height: 14px; accent-color: #5b5276; border-radius: 8px;}
+.message {min-height: 1.3em; margin: 10px 0 0; font-size: 0.9em; color: #9b2c2c; font-weight: 600;}
+.message.ok {color: #276749;}
+.badges {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px;}
+.badge {font-size: 0.78em; padding: 4px 10px; border-radius: 999px; background: #f1eef7; color: #8c859c; border: 1px solid #e2ddec;}
+.badge.active {background: #5b5276; color: #ffffff; border-color: #5b5276;}
+.cta-link {display: block; text-align: center; margin-top: 14px; padding: 10px; border-radius: 9px; background: #f4f2f7; color: #4b4462; text-decoration: none; font-weight: 600; border: 1px solid #dcd6ea;}
+.cta-link:hover {background: #e9e4f2;}
+footer {padding: 16px; text-align: center; font-size: 0.8em; color: #6c6679;}
+@media (min-width: 900px) {
+  .wrap {grid-template-columns: 1.15fr 1fr; align-items: start;}
   .formcard {grid-row: span 3;}
 }
 </style>
@@ -623,138 +520,141 @@ footer {padding: 18px 14px; text-align: center; font-size: 0.8em; color: var(--m
 <body>
 
 <header class="top">
-  <div class="top-badge">ACCOMPANIED DRIVING LOG</div>
-  <h1>DriveQuest Assistant</h1>
-  <p>Track your road to 3,000 km without losing your mind</p>
+<div class="top-inner">
+  <div>
+    <h1>driving experience assistant</h1>
+    <p>accompanied driving logbook • 3000 km target</p>
+  </div>
+  <div class="id-bar">
+    <label for="studentIdInput">UFAZ ID</label>
+    <input type="text" id="studentIdInput" inputmode="numeric" maxlength="10" placeholder="224 23 229">
+    <button type="button" onclick="applyStudentId()">load</button>
+    <span class="sync-pill" id="syncStatus">ready</span>
+  </div>
+</div>
 </header>
 
 <main class="wrap">
 
 <section class="card formcard" aria-labelledby="formTitle">
-  <h2 id="formTitle">Log New Trip</h2>
-  <form id="drivingForm">
+<h2 id="formTitle">new driving experience <button type="button" class="tiny" onclick="loadDemoTrips()">demo data</button></h2>
+<form id="drivingForm">
 
-    <fieldset>
-      <legend>When</legend>
-      <div class="field">
-        <label for="date">Date</label>
-        <input type="date" id="date" required>
-      </div>
-      <div class="row2">
-        <div class="field">
-          <label for="startingTime">Start time</label>
-          <input type="time" id="startingTime" required>
-        </div>
-        <div class="field">
-          <label for="endingTime">End time</label>
-          <input type="time" id="endingTime" required>
-        </div>
-      </div>
-    </fieldset>
+<fieldset>
+<legend>date and time</legend>
+<div class="field">
+<label for="date">date</label>
+<input type="date" id="date" required>
+</div>
+<div class="grid-2">
+  <div class="field">
+  <label for="startingTime">start time</label>
+  <input type="time" id="startingTime" required>
+  </div>
+  <div class="field">
+  <label for="endingTime">end time</label>
+  <input type="time" id="endingTime" required>
+  </div>
+</div>
+</fieldset>
 
-    <fieldset>
-      <legend>Conditions</legend>
-      <div class="field">
-        <label for="idWeather">Weather</label>
-        <select id="idWeather" name="idWeather" required>
-          <option value="">-- choose weather --</option>
-        </select>
-        <script>
-          listeWeather.forEach(item => {
-            document.getElementById("idWeather").insertAdjacentHTML("beforeend", `<option value="${item.idWeather}">${item.icon} ${item.weather}</option>`);
-          });
-        </script>
-      </div>
-      <div class="field">
-        <label for="idRoad">Road type</label>
-        <select id="idRoad" name="idRoad" required>
-          <option value="">-- choose road --</option>
-        </select>
-        <script>
-          listeRoads.forEach(item => {
-            document.getElementById("idRoad").insertAdjacentHTML("beforeend", `<option value="${item.idRoad}">${item.icon} ${item.roadType}</option>`);
-          });
-        </script>
-      </div>
-      <div class="field">
-        <label for="idManoeuvre">Special manoeuvre</label>
-        <select id="idManoeuvre" name="idManoeuvre" required>
-          <option value="">-- choose manoeuvre --</option>
-        </select>
-        <script>
-          listeManoeuvres.forEach(item => {
-            document.getElementById("idManoeuvre").insertAdjacentHTML("beforeend", `<option value="${item.idManoeuvre}">${item.icon} ${item.manoeuvre}</option>`);
-          });
-        </script>
-      </div>
-    </fieldset>
+<fieldset>
+<legend>driving conditions</legend>
+<div class="field">
+<label for="idWeather">weather</label>
+<select id="idWeather" name="idWeather" required>
+<option value="">-- choose --</option>
+</select>
+<script>
+listeWeather.forEach(item => {
+  document.getElementById("idWeather").insertAdjacentHTML("beforeend", `<option value="${item.idWeather}">${item.weather}</option>`);
+});
+</script>
+</div>
+<div class="grid-2">
+  <div class="field">
+  <label for="idRoad">road type</label>
+  <select id="idRoad" name="idRoad" required>
+  <option value="">-- choose --</option>
+  </select>
+  <script>
+  listeRoads.forEach(item => {
+    document.getElementById("idRoad").insertAdjacentHTML("beforeend", `<option value="${item.idRoad}">${item.roadType}</option>`);
+  });
+  </script>
+  </div>
+  <div class="field">
+  <label for="idManoeuvre">special manoeuvre</label>
+  <select id="idManoeuvre" name="idManoeuvre" required>
+  <option value="">-- choose --</option>
+  </select>
+  <script>
+  listeManoeuvres.forEach(item => {
+    document.getElementById("idManoeuvre").insertAdjacentHTML("beforeend", `<option value="${item.idManoeuvre}">${item.manoeuvre}</option>`);
+  });
+  </script>
+  </div>
+</div>
+</fieldset>
 
-    <fieldset>
-      <legend>Distance</legend>
-      <div class="field">
-        <label for="distance">Kilometers driven (auto-filled by Map/GPS or manual)</label>
-        <input type="number" id="distance" min="0.1" max="2000" step="0.1" inputmode="decimal" placeholder="e.g. 24.5" required>
-      </div>
-    </fieldset>
+<fieldset>
+<legend>mileage</legend>
+<div class="field">
+<label for="distance">distance (km)</label>
+<input type="number" id="distance" min="0.1" max="2000" step="0.1" inputmode="decimal" placeholder="pick on map, use gps, or type" required>
+</div>
+</fieldset>
 
-    <button type="button" onclick="saveDrivingExperience()">Save Driving Experience</button>
-    <p class="message" id="message" aria-live="polite"></p>
-  </form>
+<button type="button" onclick="saveDrivingExperience()">save driving experience</button>
+<p class="message" id="message" aria-live="polite"></p>
+</form>
 </section>
 
-<section class="card" aria-labelledby="gpsTitle">
-  <h2 id="gpsTitle">Distance Measurer</h2>
-  <div class="tabs" role="tablist">
-    <button type="button" id="tabMap" class="tab active" onclick="switchTrackerMode('map')">🗺️ Map Route (A → B)</button>
-    <button type="button" id="tabGps" class="tab" onclick="switchTrackerMode('gps')">📡 Live GPS</button>
-  </div>
+<section class="card" aria-labelledby="measureTitle">
+<h2 id="measureTitle">distance tracker</h2>
+<div class="tabs">
+  <button type="button" id="tabMap" class="active" onclick="switchMode('map')">map route (2 points)</button>
+  <button type="button" id="tabGps" onclick="switchMode('gps')">live gps</button>
+</div>
 
-  <!-- Map A to B panel -->
-  <div id="panelMap">
-    <div id="routeMap" aria-label="Interactive route map"></div>
-    <div class="mapbar">
-      <p class="big"><span id="mapKm">0.0</span> <span>km</span></p>
-    </div>
-    <p class="muted" id="mapStatus">Click on the map to set start (A) and destination (B).</p>
-    <div class="btnrow">
-      <button type="button" class="secondary" onclick="useCurrentLocationAsA()">📍 Use my GPS as Point A</button>
-      <button type="button" class="secondary" onclick="clearMapRoute()">Clear</button>
-    </div>
+<div id="panelMap">
+  <div id="routeMap"></div>
+  <p class="big"><span id="mapKm">0.0</span> <span>km</span></p>
+  <p class="muted" id="mapStatus">click two points on the map to measure road distance</p>
+  <div class="actions-row">
+    <button type="button" class="secondary" onclick="clearMapRoute()">clear points</button>
+    <button type="button" class="secondary" onclick="if(map) map.setView([40.3777, 49.8518], 13)">center</button>
   </div>
+</div>
 
-  <!-- Live GPS panel -->
-  <div id="panelGps" hidden>
-    <p class="big"><span id="gpsKm" aria-live="polite">0.0</span> <span>km</span></p>
-    <p class="muted" id="gpsStatus">Press start, drive, watch the numbers go up.</p>
-    <div class="btnrow">
-      <button type="button" id="gpsButton" onclick="toggleGps()">start gps</button>
-      <button type="button" class="secondary" onclick="resetGpsCard()">Reset</button>
-    </div>
+<div id="panelGps" hidden>
+  <p class="big"><span id="gpsKm" aria-live="polite">0.0</span> <span>km</span></p>
+  <p class="muted" id="gpsStatus">press start, then drive</p>
+  <div class="actions-row">
+    <button type="button" id="gpsButton" onclick="toggleGps()">start gps</button>
+    <button type="button" class="secondary" onclick="resetGpsCard()">reset</button>
   </div>
-</section>
-
-<section class="card" aria-labelledby="lastTitle">
-  <h2 id="lastTitle">Last Saved Trip</h2>
-  <p class="big" style="font-size:1.35em;" id="lastTrip">No trips yet. Time to hit the road.</p>
-  <p class="muted" id="lastTripMeta"></p>
+</div>
 </section>
 
 <section class="card" aria-labelledby="progressTitle">
-  <h2 id="progressTitle">Road to 3,000 km <span id="progressPct" style="font-size:0.85em;color:var(--accent);">0%</span></h2>
-  <div class="rankbox">
-    <strong id="rankTitle">🌱 Learner Permit Rookie</strong>
-    <span id="rankNext">300.0 km to Cruiser</span>
-  </div>
-  <div class="pbar"><div class="pfill" id="progressFill"></div></div>
-  <p class="muted" id="total"></p>
-  <a class="cta-link" href="summary.html">Open Dashboard & Analytics →</a>
+<h2 id="progressTitle">progress to 3000 km <span id="pctText" class="muted">0%</span></h2>
+<progress id="progress" max="3000" value="0" aria-label="distance driven"></progress>
+<p class="muted" id="total"></p>
+<div class="badges" id="badgesBox"></div>
+<a class="cta-link" href="summary.html">open full analytics &amp; history &rarr;</a>
+</section>
+
+<section class="card" aria-labelledby="lastTitle">
+<h2 id="lastTitle">last saved trip</h2>
+<p id="lastTrip" class="muted">no trip saved yet</p>
 </section>
 
 </main>
 
 <footer>
-  <p>Author: Narmin Khalilova · UFAZ Baku · L1 Front-End 2026</p>
-  <p>&copy; 2026 Narmin Khalilova, all rights reserved</p>
+<p>author: Narmin Khalilova, UFAZ Baku, l1 front-end 2026</p>
+<p>&copy; 2026 Narmin Khalilova, all rights reserved</p>
 </footer>
 
 </body>
