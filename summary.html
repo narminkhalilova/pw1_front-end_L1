@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="summary of the accompanied driving experiences">
+<meta name="author" content="Narmin Khalilova">
+<title>driving experience summary</title>
+<link href="https://cdn.datatables.net/v/dt/dt-3.1.4/datatables.min.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/moment@2.30.1/moment.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
+<script src="https://cdn.datatables.net/v/dt/dt-3.1.4/datatables.min.js"></script>
+<script>
+/* json data: same lists as in the form page */
+let listeWeather = [{"idWeather":"1","weather":"sunny","valideWeather":"1"},{"idWeather":"2","weather":"rainy","valideWeather":"1"},{"idWeather":"3","weather":"cloudy","valideWeather":"1"},{"idWeather":"4","weather":"windy","valideWeather":"1"},{"idWeather":"5","weather":"foggy","valideWeather":"1"},{"idWeather":"6","weather":"snowy","valideWeather":"1"},{"idWeather":"7","weather":"stormy","valideWeather":"1"}];
+let listeRoads = [{"idRoad":"1","roadType":"city"},{"idRoad":"2","roadType":"highway"},{"idRoad":"3","roadType":"mountain"},{"idRoad":"4","roadType":"countryside"}];
+let listeManoeuvres = [{"idManoeuvre":"1","manoeuvre":"parking"},{"idManoeuvre":"2","manoeuvre":"reversing"},{"idManoeuvre":"3","manoeuvre":"roundabout"},{"idManoeuvre":"4","manoeuvre":"hill start"},{"idManoeuvre":"5","manoeuvre":"overtaking"},{"idManoeuvre":"6","manoeuvre":"emergency stop"}];
+
+/* same key as in the form page */
+let storageKey = "drivingExperiences";
+
+/* list of the driving experiences, global variable */
+let drivingExperience = [];
+
+/* true if the saved text can not be read */
+let dataBroken = false;
+let stored = localStorage.getItem(storageKey);
+if (stored) {
+  try {
+    let parsed = JSON.parse(stored);
+    if (Array.isArray(parsed)) {
+      drivingExperience = parsed;
+    } else {
+      dataBroken = true;
+    }
+  } catch (error) {
+    dataBroken = true;
+  }
+}
+
+/* the DataTables object of the table, null when it is not created */
+let dataTable = null;
+
+/* minutes between two hh:mm times, a trip over midnight adds one day (moment.js, or plain code if moment did not load) */
+function tripMinutes(startText, endText) {
+  if (typeof moment != "undefined") {
+    let start = moment(startText, "HH:mm");
+    let end = moment(endText, "HH:mm");
+    if (end.isBefore(start)) {
+      end.add(1, "day");
+    }
+    return end.diff(start, "minutes");
+  }
+  let start = startText.split(":").map(Number);
+  let end = endText.split(":").map(Number);
+  let minutes = (end[0] * 60 + end[1]) - (start[0] * 60 + start[1]);
+  return minutes <= 0 ? minutes + 1440 : minutes;
+}
+
+/* 1 h 45 min */
+function formatMinutes(minutes) {
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/* wait until the page is loaded, the tbody does not exist before */
+document.onreadystatechange = function () {
+  if (document.readyState == "complete") {
+    fillSelect("filterWeather", listeWeather, "idWeather", "weather");
+    fillSelect("filterRoad", listeRoads, "idRoad", "roadType");
+    fillSelect("filterManoeuvre", listeManoeuvres, "idManoeuvre", "manoeuvre");
+    writeTable();
+    writeStats();
+    drawChart("chartWeather", "bar", listeWeather, "idWeather", "weather", "trips by weather");
+    drawChart("chartRoad", "doughnut", listeRoads, "idRoad", "roadType", "trips by road type");
+    drawChart("chartManoeuvre", "bar", listeManoeuvres, "idManoeuvre", "manoeuvre", "trips by manoeuvre");
+  }
+};
+
+/* one row for each driving experience that matches the filters */
+function writeTable() {
+  /* remove the DataTables version first, it changes the table */
+  if (dataTable !== null) {
+    dataTable.destroy();
+    dataTable = null;
+  }
+  let tbody = document.getElementById("drivingBody");
+  tbody.innerHTML = "";
+  let idWeather = document.getElementById("filterWeather").value;
+  let idRoad = document.getElementById("filterRoad").value;
+  let idManoeuvre = document.getElementById("filterManoeuvre").value;
+  let shown = 0;
+  drivingExperience.forEach(function (item, index) {
+    /* an empty filter means all values, a row is skipped if a filter does not match */
+    if ((idWeather && item.idWeather != idWeather) || (idRoad && item.idRoad != idRoad) || (idManoeuvre && item.idManoeuvre != idManoeuvre)) {
+      return;
+    }
+    shown++;
+    /* we only have the ids, so the text is found in the lists with find() */
+    let weather = listeWeather.find(element => element.idWeather == item.idWeather);
+    let road = listeRoads.find(element => element.idRoad == item.idRoad);
+    let manoeuvre = listeManoeuvres.find(element => element.idManoeuvre == item.idManoeuvre);
+    let rowHTML = `<tr>
+<td>${item.idDrive}</td>
+<td>${item.date}</td>
+<td>${item.startingTime}</td>
+<td>${item.endingTime}</td>
+<td>${formatMinutes(tripMinutes(item.startingTime, item.endingTime))}</td>
+<td>${item.distance}</td>
+<td>${weather ? weather.weather : "?"}</td>
+<td>${road ? road.roadType : "?"}</td>
+<td>${manoeuvre ? manoeuvre.manoeuvre : "?"}</td>
+</tr>`;
+    tbody.insertAdjacentHTML("beforeend", rowHTML);
+  });
+  /* empty table: say why it is empty */
+  if (shown == 0) {
+    let text = "no driving experience matches these filters";
+    if (dataBroken) {
+      text = "saved data can not be read";
+    } else if (drivingExperience.length == 0) {
+      text = "no driving experience saved yet, add one on the form page";
+    }
+    tbody.insertAdjacentHTML("beforeend", `<tr><td colspan="9">${text}</td></tr>`);
+  }
+  /* sorting and searching of the table, only if the DataTables file loaded */
+  if (typeof DataTable != "undefined" && shown > 0) {
+    dataTable = new DataTable("#drivingTable", {paging: false, searching: false, info: false, order: []});
+  }
+  document.getElementById("shown").textContent = `showing ${shown} of ${drivingExperience.length}`;
+}
+
+/* add the options of a json list to a filter select */
+function fillSelect(selectId, list, idName, textName) {
+  list.forEach(function (item, index) {
+    let optionHTML = `<option value="${item[idName]}">${item[textName]}</option>`;
+    document.getElementById(selectId).insertAdjacentHTML("beforeend", optionHTML);
+  });
+}
+
+/* empty all the filters and show every experience again */
+function resetFilters() {
+  document.getElementById("filters").reset();
+  writeTable();
+}
+
+/* statistics of all the saved driving experiences (filters do not change them) */
+function writeStats() {
+  let count = drivingExperience.length;
+  let total = 0;
+  let min = 0;
+  let max = 0;
+  let minutesDriven = 0;
+  drivingExperience.forEach(function (item, index) {
+    let distance = parseFloat(item.distance);
+    total += distance;
+    if (index == 0 || distance < min) {
+      min = distance;
+    }
+    if (index == 0 || distance > max) {
+      max = distance;
+    }
+    minutesDriven += tripMinutes(item.startingTime, item.endingTime);
+  });
+  let average = count > 0 ? total / count : 0;
+
+  /* the dates are yyyy-mm-dd, so they can be sorted as text */
+  let dates = drivingExperience.map(item => item.date).sort();
+
+  document.getElementById("count").textContent = count;
+  document.getElementById("totalKm").textContent = total.toFixed(1) + " km";
+  document.getElementById("stillNeeded").textContent = Math.max(0, 3000 - total).toFixed(1) + " km";
+  document.getElementById("average").textContent = average.toFixed(1) + " km";
+  document.getElementById("shortest").textContent = count > 0 ? min + " km" : "-";
+  document.getElementById("longest").textContent = count > 0 ? max + " km" : "-";
+  document.getElementById("drivingTime").textContent = formatMinutes(minutesDriven);
+  document.getElementById("firstDate").textContent = count > 0 ? dates[0] : "-";
+  document.getElementById("lastDate").textContent = count > 0 ? dates[count - 1] : "-";
+  document.getElementById("goal").value = total;
+  document.getElementById("goalText").textContent = `${total.toFixed(1)} of 3000 km`;
+
+  /* number of driving experiences for each value of each variable */
+  countBy("statsWeather", listeWeather, "idWeather", "weather");
+  countBy("statsRoad", listeRoads, "idRoad", "roadType");
+  countBy("statsManoeuvre", listeManoeuvres, "idManoeuvre", "manoeuvre");
+}
+
+/* one small table: number of driving experiences for each value of one variable, with a bar */
+function countBy(tbodyId, list, idName, textName) {
+  let tbody = document.getElementById(tbodyId);
+  tbody.innerHTML = "";
+  list.forEach(function (item, index) {
+    let number = drivingExperience.filter(element => element[idName] == item[idName]).length;
+    let rowHTML = `<tr><td>${item[textName]}</td><td>${number}</td><td><progress max="${drivingExperience.length || 1}" value="${number}"></progress></td></tr>`;
+    tbody.insertAdjacentHTML("beforeend", rowHTML);
+  });
+}
+
+/* one chart: number of driving experiences for each value of one variable */
+function drawChart(canvasId, type, list, idName, textName, title) {
+  let canvas = document.getElementById(canvasId);
+  /* chart.js comes from the internet, without it the chart card is hidden */
+  if (typeof Chart == "undefined") {
+    canvas.closest(".card").hidden = true;
+    return;
+  }
+  let labels = [];
+  let numbers = [];
+  list.forEach(function (item, index) {
+    labels.push(item[textName]);
+    numbers.push(drivingExperience.filter(element => element[idName] == item[idName]).length);
+  });
+  new Chart(canvas, {
+    type: type,
+    data: {
+      labels: labels,
+      datasets: [{
+        label: "driving experiences",
+        data: numbers,
+        backgroundColor: ["#5b5276", "#8a7fa6", "#b7afcc", "#4b4462", "#9d94b8", "#d6d0e6", "#7b7096"]
+      }]
+    },
+    options: {
+      maintainAspectRatio: false,
+      plugins: {
+        title: {display: true, text: title},
+        legend: {display: type == "doughnut"}
+      },
+      scales: type == "bar" ? {y: {beginAtZero: true, ticks: {precision: 0}}} : {}
+    }
+  });
+}
+
+/* delete all the saved driving experiences, after asking */
+function clearAll() {
+  if (confirm("delete all the saved driving experiences? this can not be undone")) {
+    localStorage.removeItem(storageKey);
+    location.reload();
+  }
+}
+</script>
+<style>
+*, *::before, *::after {box-sizing: border-box;}
+body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-family: verdana, sans-serif; font-size: 1em; background-color: #f4f2f7; color: #2b2735;}
+.top {background: linear-gradient(135deg, #5b5276, #7b7096); color: #ffffff; text-align: center; padding: 24px 16px;}
+.top h1 {margin: 0; font-size: 1.4em; font-weight: 600;}
+.top a {color: #ffffff; font-size: 0.9em;}
+.wrap {flex: 1; width: 100%; max-width: 1100px; margin: 0 auto; padding: 18px 14px 24px; display: grid; gap: 16px;}
+.card {background-color: #ffffff; border-radius: 12px; box-shadow: 0 2px 10px rgba(40, 30, 70, 0.08); padding: 18px; min-width: 0;}
+.card h2 {margin: 0 0 12px; font-size: 1.05em; color: #4b4462;}
+.stats {display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;}
+.stat {background-color: #ffffff; border-radius: 12px; box-shadow: 0 2px 10px rgba(40, 30, 70, 0.08); padding: 14px;}
+.stat .label {display: block; font-size: 0.8em; color: #6c6679; margin-bottom: 4px;}
+.stat strong {font-size: 1.3em; color: #4b4462; font-weight: 600;}
+.tablewrap {overflow-x: auto;}
+table {width: 100%; border-collapse: collapse; font-size: 0.9em;}
+th, td {padding: 9px 8px; text-align: left; border-bottom: 1px solid #ece9f4; vertical-align: middle;}
+th {background-color: #f4f2f7; color: #4b4462; font-weight: 600;}
+progress {width: 100%; height: 12px; accent-color: #5b5276;}
+.counts {display: grid; grid-template-columns: 1fr; gap: 16px;}
+.charts {display: grid; grid-template-columns: 1fr; gap: 16px;}
+.chartbox {position: relative; height: 240px;}
+.filters {display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 10px;}
+.filters label {display: block; font-size: 0.9em; margin-bottom: 4px;}
+select, button {font: inherit; padding: 10px; border: 1px solid #cfc9dc; border-radius: 8px; background-color: #ffffff;}
+button {border: 0; background-color: #5b5276; color: #ffffff; cursor: pointer; width: 100%;}
+button:hover {background-color: #4b4462;}
+button.danger {background-color: #9b2c2c;}
+button.secondary {background-color: #ece9f4; color: #4b4462;}
+button.secondary:hover {background-color: #dcd6ea;}
+button.danger:hover {background-color: #7d2222;}
+select:focus, button:focus, a:focus {outline: 2px solid #8a7fa6; outline-offset: 2px;}
+.muted {color: #6c6679; font-size: 0.9em; margin: 0 0 10px;}
+footer {padding: 14px; text-align: center; font-size: 0.8em; color: #6c6679;}
+@media (min-width: 700px) {
+  .stats {grid-template-columns: repeat(4, 1fr);}
+  .counts {grid-template-columns: repeat(3, 1fr);}
+  .charts {grid-template-columns: repeat(3, 1fr);}
+  .filters {grid-template-columns: 1fr 1fr 1fr auto; align-items: end;}
+  .filters button {width: auto;}
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+<h1>my driving experiences</h1>
+<a href="index.html">add a new driving experience</a>
+</header>
+
+<main class="wrap">
+
+<section class="stats" aria-label="statistics">
+<div class="stat"><span class="label">driving experiences</span><strong id="count">0</strong></div>
+<div class="stat"><span class="label">total distance</span><strong id="totalKm">0 km</strong></div>
+<div class="stat"><span class="label">still needed</span><strong id="stillNeeded">3000 km</strong></div>
+<div class="stat"><span class="label">average distance</span><strong id="average">0 km</strong></div>
+<div class="stat"><span class="label">shortest trip</span><strong id="shortest">-</strong></div>
+<div class="stat"><span class="label">longest trip</span><strong id="longest">-</strong></div>
+<div class="stat"><span class="label">total driving time</span><strong id="drivingTime">0 h 0 min</strong></div>
+<div class="stat"><span class="label">first and last date</span><strong><span id="firstDate">-</span> / <span id="lastDate">-</span></strong></div>
+</section>
+
+<section class="card" aria-labelledby="goalTitle">
+<h2 id="goalTitle">progress to 3000 km</h2>
+<progress id="goal" max="3000" value="0" aria-label="distance driven"></progress>
+<p class="muted" id="goalText">0.0 of 3000 km</p>
+</section>
+
+<section class="card" aria-labelledby="tripsTitle">
+<h2 id="tripsTitle">my trips</h2>
+<form id="filters" class="filters">
+<div>
+<label for="filterWeather">weather</label>
+<select id="filterWeather" onchange="writeTable()"><option value="">all</option></select>
+</div>
+<div>
+<label for="filterRoad">road type</label>
+<select id="filterRoad" onchange="writeTable()"><option value="">all</option></select>
+</div>
+<div>
+<label for="filterManoeuvre">manoeuvre</label>
+<select id="filterManoeuvre" onchange="writeTable()"><option value="">all</option></select>
+</div>
+<button type="button" class="secondary" onclick="resetFilters()">reset filters</button>
+</form>
+<p class="muted" id="shown"></p>
+<div class="tablewrap">
+<table id="drivingTable">
+<thead>
+<tr>
+<th scope="col">id</th>
+<th scope="col">date</th>
+<th scope="col">start</th>
+<th scope="col">end</th>
+<th scope="col">duration</th>
+<th scope="col">km</th>
+<th scope="col">weather</th>
+<th scope="col">road type</th>
+<th scope="col">manoeuvre</th>
+</tr>
+</thead>
+<tbody id="drivingBody">
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="card" aria-labelledby="valuesTitle">
+<h2 id="valuesTitle">trips for each value</h2>
+<div class="counts">
+<div class="tablewrap">
+<table>
+<thead><tr><th scope="col">weather</th><th scope="col">trips</th><th scope="col">share</th></tr></thead>
+<tbody id="statsWeather"></tbody>
+</table>
+</div>
+<div class="tablewrap">
+<table>
+<thead><tr><th scope="col">road type</th><th scope="col">trips</th><th scope="col">share</th></tr></thead>
+<tbody id="statsRoad"></tbody>
+</table>
+</div>
+<div class="tablewrap">
+<table>
+<thead><tr><th scope="col">manoeuvre</th><th scope="col">trips</th><th scope="col">share</th></tr></thead>
+<tbody id="statsManoeuvre"></tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="charts" aria-label="charts">
+<div class="card"><div class="chartbox"><canvas id="chartWeather" role="img" aria-label="trips for each weather"></canvas></div></div>
+<div class="card"><div class="chartbox"><canvas id="chartRoad" role="img" aria-label="trips for each road type"></canvas></div></div>
+<div class="card"><div class="chartbox"><canvas id="chartManoeuvre" role="img" aria-label="trips for each manoeuvre"></canvas></div></div>
+</section>
+
+<section class="card" aria-labelledby="dataTitle">
+<h2 id="dataTitle">data</h2>
+<button type="button" class="danger" onclick="clearAll()">delete all driving experiences</button>
+</section>
+
+</main>
+
+<footer>
+<p>author: Narmin Khalilova, UFAZ Baku, l1 front-end 2026</p>
+<p>&copy; 2026 Narmin Khalilova, all rights reserved</p>
+</footer>
+
+</body>
+</html>
