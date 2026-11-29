@@ -6,10 +6,10 @@
 <meta name="description" content="summary of the accompanied driving experiences">
 <meta name="author" content="Narmin Khalilova">
 <title>driving experience summary</title>
-<link href="https://cdn.datatables.net/v/dt/dt-3.1.4/datatables.min.css" rel="stylesheet">
+<link href="https://cdn.datatables.net/v/dt/dt-2.1.8/datatables.min.css" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/moment@2.30.1/moment.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
-<script src="https://cdn.datatables.net/v/dt/dt-3.1.4/datatables.min.js"></script>
+<script src="https://cdn.datatables.net/v/dt/dt-2.1.8/datatables.min.js"></script>
 <script>
 /* json data: same lists as in the form page */
 let listeWeather = [{"idWeather":"1","weather":"sunny","valideWeather":"1"},{"idWeather":"2","weather":"rainy","valideWeather":"1"},{"idWeather":"3","weather":"cloudy","valideWeather":"1"},{"idWeather":"4","weather":"windy","valideWeather":"1"},{"idWeather":"5","weather":"foggy","valideWeather":"1"},{"idWeather":"6","weather":"snowy","valideWeather":"1"},{"idWeather":"7","weather":"stormy","valideWeather":"1"}];
@@ -41,7 +41,7 @@ if (stored) {
 /* the DataTables object of the table, null when it is not created */
 let dataTable = null;
 
-/* minutes between two hh:mm times, a trip over midnight adds one day (moment.js, or plain code if moment did not load) */
+/* minutes between two hh:mm times, a trip over midnight adds one day */
 function tripMinutes(startText, endText) {
   if (typeof moment != "undefined") {
     let start = moment(startText, "HH:mm");
@@ -62,7 +62,14 @@ function formatMinutes(minutes) {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-/* wait until the page is loaded, the tbody does not exist before */
+/* helper to create a table cell safely with textContent */
+function makeCell(text) {
+  let td = document.createElement("td");
+  td.textContent = text;
+  return td;
+}
+
+/* wait until the page is loaded */
 document.onreadystatechange = function () {
   if (document.readyState == "complete") {
     fillSelect("filterWeather", listeWeather, "idWeather", "weather");
@@ -78,7 +85,6 @@ document.onreadystatechange = function () {
 
 /* one row for each driving experience that matches the filters */
 function writeTable() {
-  /* remove the DataTables version first, it changes the table */
   if (dataTable !== null) {
     dataTable.destroy();
     dataTable = null;
@@ -89,30 +95,30 @@ function writeTable() {
   let idRoad = document.getElementById("filterRoad").value;
   let idManoeuvre = document.getElementById("filterManoeuvre").value;
   let shown = 0;
-  drivingExperience.forEach(function (item, index) {
-    /* an empty filter means all values, a row is skipped if a filter does not match */
+
+  drivingExperience.forEach(function (item) {
     if ((idWeather && item.idWeather != idWeather) || (idRoad && item.idRoad != idRoad) || (idManoeuvre && item.idManoeuvre != idManoeuvre)) {
       return;
     }
     shown++;
-    /* we only have the ids, so the text is found in the lists with find() */
     let weather = listeWeather.find(element => element.idWeather == item.idWeather);
     let road = listeRoads.find(element => element.idRoad == item.idRoad);
     let manoeuvre = listeManoeuvres.find(element => element.idManoeuvre == item.idManoeuvre);
-    let rowHTML = `<tr>
-<td>${item.idDrive}</td>
-<td>${item.date}</td>
-<td>${item.startingTime}</td>
-<td>${item.endingTime}</td>
-<td>${formatMinutes(tripMinutes(item.startingTime, item.endingTime))}</td>
-<td>${item.distance}</td>
-<td>${weather ? weather.weather : "?"}</td>
-<td>${road ? road.roadType : "?"}</td>
-<td>${manoeuvre ? manoeuvre.manoeuvre : "?"}</td>
-</tr>`;
-    tbody.insertAdjacentHTML("beforeend", rowHTML);
+    let dist = parseFloat(item.distance) || 0;
+
+    let tr = document.createElement("tr");
+    tr.appendChild(makeCell(item.idDrive));
+    tr.appendChild(makeCell(item.date));
+    tr.appendChild(makeCell(item.startingTime));
+    tr.appendChild(makeCell(item.endingTime));
+    tr.appendChild(makeCell(formatMinutes(tripMinutes(item.startingTime, item.endingTime))));
+    tr.appendChild(makeCell(dist.toFixed(1)));
+    tr.appendChild(makeCell(weather ? weather.weather : "?"));
+    tr.appendChild(makeCell(road ? road.roadType : "?"));
+    tr.appendChild(makeCell(manoeuvre ? manoeuvre.manoeuvre : "?"));
+    tbody.appendChild(tr);
   });
-  /* empty table: say why it is empty */
+
   if (shown == 0) {
     let text = "no driving experience matches these filters";
     if (dataBroken) {
@@ -120,9 +126,14 @@ function writeTable() {
     } else if (drivingExperience.length == 0) {
       text = "no driving experience saved yet, add one on the form page";
     }
-    tbody.insertAdjacentHTML("beforeend", `<tr><td colspan="9">${text}</td></tr>`);
+    let tr = document.createElement("tr");
+    let td = document.createElement("td");
+    td.colSpan = 9;
+    td.textContent = text;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
   }
-  /* sorting and searching of the table, only if the DataTables file loaded */
+
   if (typeof DataTable != "undefined" && shown > 0) {
     dataTable = new DataTable("#drivingTable", {paging: false, searching: false, info: false, order: []});
   }
@@ -131,7 +142,7 @@ function writeTable() {
 
 /* add the options of a json list to a filter select */
 function fillSelect(selectId, list, idName, textName) {
-  list.forEach(function (item, index) {
+  list.forEach(function (item) {
     let optionHTML = `<option value="${item[idName]}">${item[textName]}</option>`;
     document.getElementById(selectId).insertAdjacentHTML("beforeend", optionHTML);
   });
@@ -143,15 +154,19 @@ function resetFilters() {
   writeTable();
 }
 
-/* statistics of all the saved driving experiences (filters do not change them) */
+/* statistics of all the saved driving experiences */
 function writeStats() {
   let count = drivingExperience.length;
   let total = 0;
   let min = 0;
   let max = 0;
   let minutesDriven = 0;
+
   drivingExperience.forEach(function (item, index) {
     let distance = parseFloat(item.distance);
+    if (isNaN(distance) || distance < 0) {
+      distance = 0;
+    }
     total += distance;
     if (index == 0 || distance < min) {
       min = distance;
@@ -161,24 +176,22 @@ function writeStats() {
     }
     minutesDriven += tripMinutes(item.startingTime, item.endingTime);
   });
-  let average = count > 0 ? total / count : 0;
 
-  /* the dates are yyyy-mm-dd, so they can be sorted as text */
+  let average = count > 0 ? total / count : 0;
   let dates = drivingExperience.map(item => item.date).sort();
 
   document.getElementById("count").textContent = count;
   document.getElementById("totalKm").textContent = total.toFixed(1) + " km";
   document.getElementById("stillNeeded").textContent = Math.max(0, 3000 - total).toFixed(1) + " km";
   document.getElementById("average").textContent = average.toFixed(1) + " km";
-  document.getElementById("shortest").textContent = count > 0 ? min + " km" : "-";
-  document.getElementById("longest").textContent = count > 0 ? max + " km" : "-";
+  document.getElementById("shortest").textContent = count > 0 ? min.toFixed(1) + " km" : "-";
+  document.getElementById("longest").textContent = count > 0 ? max.toFixed(1) + " km" : "-";
   document.getElementById("drivingTime").textContent = formatMinutes(minutesDriven);
   document.getElementById("firstDate").textContent = count > 0 ? dates[0] : "-";
   document.getElementById("lastDate").textContent = count > 0 ? dates[count - 1] : "-";
   document.getElementById("goal").value = total;
   document.getElementById("goalText").textContent = `${total.toFixed(1)} of 3000 km`;
 
-  /* number of driving experiences for each value of each variable */
   countBy("statsWeather", listeWeather, "idWeather", "weather");
   countBy("statsRoad", listeRoads, "idRoad", "roadType");
   countBy("statsManoeuvre", listeManoeuvres, "idManoeuvre", "manoeuvre");
@@ -188,7 +201,7 @@ function writeStats() {
 function countBy(tbodyId, list, idName, textName) {
   let tbody = document.getElementById(tbodyId);
   tbody.innerHTML = "";
-  list.forEach(function (item, index) {
+  list.forEach(function (item) {
     let number = drivingExperience.filter(element => element[idName] == item[idName]).length;
     let rowHTML = `<tr><td>${item[textName]}</td><td>${number}</td><td><progress max="${drivingExperience.length || 1}" value="${number}"></progress></td></tr>`;
     tbody.insertAdjacentHTML("beforeend", rowHTML);
@@ -198,14 +211,13 @@ function countBy(tbodyId, list, idName, textName) {
 /* one chart: number of driving experiences for each value of one variable */
 function drawChart(canvasId, type, list, idName, textName, title) {
   let canvas = document.getElementById(canvasId);
-  /* chart.js comes from the internet, without it the chart card is hidden */
   if (typeof Chart == "undefined") {
     canvas.closest(".card").hidden = true;
     return;
   }
   let labels = [];
   let numbers = [];
-  list.forEach(function (item, index) {
+  list.forEach(function (item) {
     labels.push(item[textName]);
     numbers.push(drivingExperience.filter(element => element[idName] == item[idName]).length);
   });
