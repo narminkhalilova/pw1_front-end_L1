@@ -46,7 +46,7 @@ function todayText() {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
-/* minutes between two hh:mm times, a trip over midnight adds one day (moment.js, or plain code if moment did not load) */
+/* minutes between two hh:mm times, a trip over midnight adds one day */
 function tripMinutes(startText, endText) {
   if (typeof moment != "undefined") {
     let start = moment(startText, "HH:mm");
@@ -75,8 +75,11 @@ function showTotal(list) {
     return;
   }
   let total = 0;
-  list.forEach(function (item, index) {
-    total += parseFloat(item.distance);
+  list.forEach(function (item) {
+    let val = parseFloat(item.distance);
+    if (!isNaN(val) && val > 0) {
+      total += val;
+    }
   });
   document.getElementById("progress").value = total;
   totalBox.textContent = `${total.toFixed(1)} km of 3000 km, ${list.length} driving experiences saved`;
@@ -93,7 +96,8 @@ function showLast(list) {
   let weather = listeWeather.find(element => element.idWeather == last.idWeather);
   let road = listeRoads.find(element => element.idRoad == last.idRoad);
   let manoeuvre = listeManoeuvres.find(element => element.idManoeuvre == last.idManoeuvre);
-  box.textContent = `${last.date}, ${last.startingTime} to ${last.endingTime} (${formatMinutes(tripMinutes(last.startingTime, last.endingTime))}), ${last.distance} km, ${weather ? weather.weather : "?"}, ${road ? road.roadType : "?"}, ${manoeuvre ? manoeuvre.manoeuvre : "?"}`;
+  let dist = parseFloat(last.distance) || 0;
+  box.textContent = `${last.date}, ${last.startingTime} to ${last.endingTime} (${formatMinutes(tripMinutes(last.startingTime, last.endingTime))}), ${dist.toFixed(1)} km, ${weather ? weather.weather : "?"}, ${road ? road.roadType : "?"}, ${manoeuvre ? manoeuvre.manoeuvre : "?"}`;
 }
 
 /* distance in km between two gps points (haversine formula) */
@@ -113,44 +117,61 @@ function toggleGps() {
   if (gpsWatchId !== null) {
     let measured = gpsKm.toFixed(1);
     stopGps();
-    status.textContent = `stopped, ${measured} km measured. the distance is now in the form`;
+    status.textContent = `paused, ${measured} km measured. press start to resume or save the form`;
+    return;
+  }
+  if (!window.isSecureContext) {
+    status.textContent = "gps requires HTTPS or localhost (browsers block gps on file:// or http://)";
     return;
   }
   if (!navigator.geolocation) {
     status.textContent = "gps is not available in this browser";
     return;
   }
-  gpsKm = 0;
   gpsLastPosition = null;
-  document.getElementById("gpsKm").textContent = "0.0";
-  status.textContent = "gps is on, start driving";
+  status.textContent = "acquiring gps signal...";
   let button = document.getElementById("gpsButton");
-  button.textContent = "stop gps";
+  button.textContent = "pause gps";
   button.classList.add("danger");
-  gpsWatchId = navigator.geolocation.watchPosition(onGpsPosition, onGpsError, {enableHighAccuracy: true});
+  gpsWatchId = navigator.geolocation.watchPosition(onGpsPosition, onGpsError, {
+    enableHighAccuracy: true,
+    maximumAge: 2000,
+    timeout: 15000
+  });
 }
 
 /* called by the browser each time the position changes */
 function onGpsPosition(position) {
   let status = document.getElementById("gpsStatus");
-  /* points with a bad accuracy (more than 50 m) are skipped */
-  if (position.coords.accuracy > 50) {
+  /* skip only extremely inaccurate cell-tower fixes (> 100 m) */
+  if (position.coords.accuracy > 100) {
     status.textContent = `waiting for a better signal (accuracy ${Math.round(position.coords.accuracy)} m)`;
     return;
   }
   let here = position.coords;
   if (gpsLastPosition !== null) {
-    gpsKm += haversineKm(gpsLastPosition.latitude, gpsLastPosition.longitude, here.latitude, here.longitude);
+    let deltaKm = haversineKm(gpsLastPosition.latitude, gpsLastPosition.longitude, here.latitude, here.longitude);
+    /* ignore stationary gps drift under 5 meters (0.005 km) */
+    if (deltaKm >= 0.005) {
+      gpsKm += deltaKm;
+      gpsLastPosition = here;
+    }
+  } else {
+    gpsLastPosition = here;
   }
-  gpsLastPosition = here;
   document.getElementById("gpsKm").textContent = gpsKm.toFixed(1);
   document.getElementById("distance").value = gpsKm.toFixed(1);
-  status.textContent = "measuring";
+  status.textContent = `measuring (accuracy ±${Math.round(here.accuracy)} m)`;
 }
 
 /* gps refused or not working */
 function onGpsError(error) {
-  document.getElementById("gpsStatus").textContent = "gps error: " + error.message;
+  let reasons = {
+    1: "permission denied by user or browser",
+    2: "position unavailable (check device location settings)",
+    3: "gps signal timeout"
+  };
+  document.getElementById("gpsStatus").textContent = "gps error: " + (reasons[error.code] || error.message);
   stopGps();
 }
 
@@ -166,7 +187,7 @@ function stopGps() {
   button.classList.remove("danger");
 }
 
-/* gps card back to zero, used after a save */
+/* gps card back to zero */
 function resetGpsCard() {
   stopGps();
   gpsKm = 0;
@@ -178,39 +199,41 @@ function resetGpsCard() {
 function saveDrivingExperience() {
   let form = document.getElementById("drivingForm");
   let message = document.getElementById("message");
+  message.textContent = "";
 
-  /* type="button" does not check the required fields by itself */
   if (!form.reportValidity()) {
     return;
   }
 
-  /* the id of each field is the same name as the json property */
   let date = document.getElementById("date").value;
   let startingTime = document.getElementById("startingTime").value;
   let endingTime = document.getElementById("endingTime").value;
-  let distance = document.getElementById("distance").value;
+  let distanceVal = parseFloat(document.getElementById("distance").value);
   let idWeather = document.getElementById("idWeather").value;
   let idRoad = document.getElementById("idRoad").value;
   let idManoeuvre = document.getElementById("idManoeuvre").value;
 
-  /* a trip over midnight is allowed, only the same start and end time is refused */
   if (startingTime == endingTime) {
     message.textContent = "the start and the end time can not be the same";
     return;
   }
 
-  /* saved list, stop if the saved text is broken so it is not overwritten */
+  if (isNaN(distanceVal) || distanceVal <= 0) {
+    message.textContent = "distance must be greater than 0 km";
+    return;
+  }
+
   let drivingExperience = readExperiences();
   if (drivingExperience === null) {
     message.textContent = "saved data can not be read, nothing was saved";
     return;
   }
 
-  /* new id = id of the last experience + 1, or 1 for the first one */
   let lastId = 0;
   if (drivingExperience.length > 0) {
-    lastId = Number(drivingExperience[drivingExperience.length - 1].idDrive);
+    lastId = Number(drivingExperience[drivingExperience.length - 1].idDrive) || 0;
   }
+  let distance = distanceVal.toFixed(1);
   let newExperience = {
     "idDrive": String(lastId + 1),
     "date": date,
@@ -221,19 +244,14 @@ function saveDrivingExperience() {
     "idRoad": idRoad,
     "idManoeuvre": idManoeuvre
   };
-  console.log(newExperience);
 
-  /* add it to the end of the list and save the whole list again */
   drivingExperience.push(newExperience);
   try {
     localStorage.setItem(storageKey, JSON.stringify(drivingExperience));
   } catch (error) {
-    /* for example the browser storage is full or blocked */
     message.textContent = "the data could not be saved in this browser";
-    console.log(error);
     return;
   }
-  console.log(drivingExperience);
 
   let minutes = tripMinutes(startingTime, endingTime);
   form.reset();
@@ -272,11 +290,14 @@ button {width: 100%; font: inherit; padding: 12px 14px; border: 0; border-radius
 button:hover {background-color: #4b4462;}
 button.danger {background-color: #9b2c2c;}
 button.danger:hover {background-color: #7d2222;}
+button.secondary {background-color: #ece9f4; color: #4b4462;}
+button.secondary:hover {background-color: #dcd6ea;}
+.gpsactions {display: grid; grid-template-columns: 2fr 1fr; gap: 8px;}
 .muted {color: #6c6679; font-size: 0.9em; margin: 8px 0 0;}
 .big {font-size: 2.4em; font-weight: 600; color: #4b4462; margin: 4px 0 0; line-height: 1.1;}
 .big span {font-size: 0.4em; font-weight: 400; color: #6c6679;}
 progress {width: 100%; height: 14px; accent-color: #5b5276;}
-.message {min-height: 1.3em; margin: 10px 0 0; font-size: 0.92em;}
+.message {min-height: 1.3em; margin: 10px 0 0; font-size: 0.92em; color: #9b2c2c;}
 .center {text-align: center; margin: 12px 0 0;}
 .gpsbox {display: grid; gap: 10px;}
 a {color: #5b5276;}
@@ -324,8 +345,7 @@ footer {padding: 14px; text-align: center; font-size: 0.8em; color: #6c6679;}
 <option value="">-- choose --</option>
 </select>
 <script>
-/* one option for each weather of the json */
-listeWeather.forEach(function (item, index) {
+listeWeather.forEach(function (item) {
   let optionHTML = `<option value="${item.idWeather}">${item.weather}</option>`;
   document.getElementById("idWeather").insertAdjacentHTML("beforeend", optionHTML);
 });
@@ -337,8 +357,7 @@ listeWeather.forEach(function (item, index) {
 <option value="">-- choose --</option>
 </select>
 <script>
-/* one option for each road type of the json */
-listeRoads.forEach(function (item, index) {
+listeRoads.forEach(function (item) {
   let optionHTML = `<option value="${item.idRoad}">${item.roadType}</option>`;
   document.getElementById("idRoad").insertAdjacentHTML("beforeend", optionHTML);
 });
@@ -350,8 +369,7 @@ listeRoads.forEach(function (item, index) {
 <option value="">-- choose --</option>
 </select>
 <script>
-/* one option for each manoeuvre of the json */
-listeManoeuvres.forEach(function (item, index) {
+listeManoeuvres.forEach(function (item) {
   let optionHTML = `<option value="${item.idManoeuvre}">${item.manoeuvre}</option>`;
   document.getElementById("idManoeuvre").insertAdjacentHTML("beforeend", optionHTML);
 });
@@ -363,7 +381,7 @@ listeManoeuvres.forEach(function (item, index) {
 <legend>mileage</legend>
 <div class="field">
 <label for="distance">distance (km)</label>
-<input type="number" id="distance" min="0" max="2000" step="0.1" inputmode="decimal" placeholder="35" required>
+<input type="number" id="distance" min="0.1" max="2000" step="0.1" inputmode="decimal" placeholder="35" required>
 </div>
 </fieldset>
 
@@ -377,7 +395,10 @@ listeManoeuvres.forEach(function (item, index) {
 <div class="gpsbox">
 <p class="big"><span id="gpsKm" aria-live="polite">0.0</span> <span>km</span></p>
 <p class="muted" id="gpsStatus">press start, then drive. the distance goes into the form</p>
+<div class="gpsactions">
 <button type="button" id="gpsButton" onclick="toggleGps()">start gps</button>
+<button type="button" class="secondary" onclick="resetGpsCard()">reset</button>
+</div>
 </div>
 </section>
 
