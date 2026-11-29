@@ -1,0 +1,579 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="summary of the accompanied driving experiences">
+<meta name="author" content="Narmin Khalilova">
+<title>driving experience summary</title>
+<link href="https://cdn.datatables.net/v/dt/dt-2.1.8/datatables.min.css" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/moment@2.30.1/moment.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.js"></script>
+<script src="https://cdn.datatables.net/v/dt/dt-2.1.8/datatables.min.js"></script>
+<script>
+// same reference lists as index.html
+let listeWeather = [{"idWeather":"1","weather":"sunny","valideWeather":"1"},{"idWeather":"2","weather":"rainy","valideWeather":"1"},{"idWeather":"3","weather":"cloudy","valideWeather":"1"},{"idWeather":"4","weather":"windy","valideWeather":"1"},{"idWeather":"5","weather":"foggy","valideWeather":"1"},{"idWeather":"6","weather":"snowy","valideWeather":"1"},{"idWeather":"7","weather":"stormy","valideWeather":"1"}];
+let listeRoads = [{"idRoad":"1","roadType":"city"},{"idRoad":"2","roadType":"highway"},{"idRoad":"3","roadType":"mountain"},{"idRoad":"4","roadType":"countryside"}];
+let listeManoeuvres = [{"idManoeuvre":"1","manoeuvre":"parking"},{"idManoeuvre":"2","manoeuvre":"reversing"},{"idManoeuvre":"3","manoeuvre":"roundabout"},{"idManoeuvre":"4","manoeuvre":"hill start"},{"idManoeuvre":"5","manoeuvre":"overtaking"},{"idManoeuvre":"6","manoeuvre":"emergency stop"}];
+
+// empty id = local demo mode
+let activeIdKey = "ufazActiveStudentId";
+let bannerHiddenKey = "ufazNoticeDismissed";
+let currentStudentId = localStorage.getItem(activeIdKey) || "";
+let drivingExperience = [];
+let dataTable = null;
+let charts = {};
+
+function formatStudentId(raw) {
+  let digits = String(raw || "").replace(/\D/g, "").slice(0, 8);
+  return [digits.slice(0, 3), digits.slice(3, 5), digits.slice(5, 8)].filter(Boolean).join(" ");
+}
+
+function cleanStudentId(raw) {
+  return String(raw || "").replace(/\D/g, "").slice(0, 8);
+}
+
+function localKeyFor(id) {
+  return id && id.length === 8 ? "drivingExperiences_" + id : "drivingExperiences_demo";
+}
+
+function cloudUrlFor(id) {
+  return `https://keyvalue.immanuel.co/api/KeyVal/GetValue/ufazdrive2026/${id}`;
+}
+
+function cloudSaveUrlFor(id, payload) {
+  return `https://keyvalue.immanuel.co/api/KeyVal/UpdateValue/ufazdrive2026/${id}/${encodeURIComponent(payload)}`;
+}
+
+function readLocal(id) {
+  try {
+    let raw = localStorage.getItem(localKeyFor(id));
+    let parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function writeLocal(id, list) {
+  try {
+    localStorage.setItem(localKeyFor(id), JSON.stringify(list));
+  } catch (e) {}
+}
+
+function setSyncStatus(text, modeClass) {
+  let badge = document.getElementById("syncStatus");
+  if (!badge) return;
+  badge.textContent = text;
+  badge.className = "sync-pill " + (modeClass || "");
+}
+
+async function loadStudentData(id) {
+  if (!id || id.length !== 8) {
+    drivingExperience = readLocal("");
+    setSyncStatus(`demo (${drivingExperience.length})`, "demo");
+    renderAll();
+    return;
+  }
+  setSyncStatus("syncing...", "");
+  let localData = readLocal(id);
+  try {
+    let res = await fetch(cloudUrlFor(id));
+    if (res.ok) {
+      let text = await res.json();
+      if (text && typeof text === "string" && text !== "null") {
+        let parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) {
+          drivingExperience = parsed;
+          writeLocal(id, parsed);
+          setSyncStatus(`synced (${parsed.length})`, "ok");
+          renderAll();
+          return;
+        }
+      }
+    }
+  } catch (e) {}
+  drivingExperience = localData;
+  setSyncStatus(`local id (${localData.length})`, "ok");
+  renderAll();
+}
+
+async function saveStudentData(id, list) {
+  drivingExperience = list;
+  writeLocal(id, list);
+  if (!id || id.length !== 8) {
+    setSyncStatus(`demo (${list.length})`, "demo");
+    return;
+  }
+  setSyncStatus("saving...", "");
+  try {
+    let res = await fetch(cloudSaveUrlFor(id, JSON.stringify(list)), { method: "POST" });
+    if (res.ok) {
+      setSyncStatus(`synced (${list.length})`, "ok");
+      return;
+    }
+  } catch (e) {}
+  setSyncStatus(`offline (${list.length})`, "ok");
+}
+
+function applyStudentId() {
+  let input = document.getElementById("studentIdInput");
+  let clean = cleanStudentId(input.value);
+  if (clean.length === 0) {
+    exitToDemo();
+    return;
+  }
+  if (clean.length !== 8) {
+    setSyncStatus("8 digits", "warn");
+    input.focus();
+    return;
+  }
+  currentStudentId = clean;
+  localStorage.setItem(activeIdKey, clean);
+  input.value = formatStudentId(clean);
+  loadStudentData(clean);
+}
+
+function exitToDemo() {
+  currentStudentId = "";
+  localStorage.removeItem(activeIdKey);
+  document.getElementById("studentIdInput").value = "";
+  loadStudentData("");
+}
+
+function dismissNotice() {
+  let bar = document.getElementById("infoNotice");
+  if (bar) bar.hidden = true;
+  localStorage.setItem(bannerHiddenKey, "1");
+}
+
+function tripMinutes(startText, endText) {
+  if (typeof moment != "undefined") {
+    let start = moment(startText, "HH:mm");
+    let end = moment(endText, "HH:mm");
+    if (end.isBefore(start)) end.add(1, "day");
+    return end.diff(start, "minutes");
+  }
+  let start = startText.split(":").map(Number);
+  let end = endText.split(":").map(Number);
+  let minutes = (end[0] * 60 + end[1]) - (start[0] * 60 + start[1]);
+  return minutes <= 0 ? minutes + 1440 : minutes;
+}
+
+function formatMinutes(minutes) {
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+// textContent keeps user data safe from broken markup
+function makeCell(text) {
+  let td = document.createElement("td");
+  td.textContent = text;
+  return td;
+}
+
+function renderAll() {
+  writeTable();
+  writeStats();
+  drawChart("chartWeather", "bar", listeWeather, "idWeather", "weather", "trips by weather");
+  drawChart("chartRoad", "doughnut", listeRoads, "idRoad", "roadType", "trips by road type");
+  drawChart("chartManoeuvre", "bar", listeManoeuvres, "idManoeuvre", "manoeuvre", "trips by manoeuvre");
+}
+
+document.onreadystatechange = function () {
+  if (document.readyState === "complete") {
+    if (localStorage.getItem(bannerHiddenKey) === "1") {
+      let bar = document.getElementById("infoNotice");
+      if (bar) bar.hidden = true;
+    }
+
+    let idInput = document.getElementById("studentIdInput");
+    idInput.value = currentStudentId ? formatStudentId(currentStudentId) : "";
+    idInput.addEventListener("input", () => { idInput.value = formatStudentId(idInput.value); });
+
+    fillSelect("filterWeather", listeWeather, "idWeather", "weather");
+    fillSelect("filterRoad", listeRoads, "idRoad", "roadType");
+    fillSelect("filterManoeuvre", listeManoeuvres, "idManoeuvre", "manoeuvre");
+
+    loadStudentData(currentStudentId);
+  }
+};
+
+async function deleteTrip(indexToDelete) {
+  let updated = drivingExperience.filter((_, idx) => idx !== indexToDelete);
+  await saveStudentData(currentStudentId, updated);
+  renderAll();
+}
+
+function writeTable() {
+  if (dataTable !== null) {
+    dataTable.destroy();
+    dataTable = null;
+  }
+  let tbody = document.getElementById("drivingBody");
+  tbody.innerHTML = "";
+  let idWeather = document.getElementById("filterWeather").value;
+  let idRoad = document.getElementById("filterRoad").value;
+  let idManoeuvre = document.getElementById("filterManoeuvre").value;
+  let shown = 0;
+
+  drivingExperience.forEach(function (item, index) {
+    if ((idWeather && item.idWeather != idWeather) || (idRoad && item.idRoad != idRoad) || (idManoeuvre && item.idManoeuvre != idManoeuvre)) {
+      return;
+    }
+    shown++;
+    let weather = listeWeather.find(e => e.idWeather == item.idWeather);
+    let road = listeRoads.find(e => e.idRoad == item.idRoad);
+    let manoeuvre = listeManoeuvres.find(e => e.idManoeuvre == item.idManoeuvre);
+    let dist = parseFloat(item.distance) || 0;
+
+    let tr = document.createElement("tr");
+    tr.appendChild(makeCell(item.idDrive));
+    tr.appendChild(makeCell(item.date));
+    tr.appendChild(makeCell(item.startingTime));
+    tr.appendChild(makeCell(item.endingTime));
+    tr.appendChild(makeCell(formatMinutes(tripMinutes(item.startingTime, item.endingTime))));
+    tr.appendChild(makeCell(dist.toFixed(1)));
+    tr.appendChild(makeCell(weather ? weather.weather : "?"));
+    tr.appendChild(makeCell(road ? road.roadType : "?"));
+    tr.appendChild(makeCell(manoeuvre ? manoeuvre.manoeuvre : "?"));
+
+    let actionTd = document.createElement("td");
+    let delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "del-row";
+    delBtn.textContent = "delete";
+    delBtn.onclick = () => deleteTrip(index);
+    actionTd.appendChild(delBtn);
+    tr.appendChild(actionTd);
+
+    tbody.appendChild(tr);
+  });
+
+  if (shown === 0) {
+    let text = drivingExperience.length === 0
+      ? (currentStudentId ? "no trips saved yet for this id" : "no trips in demo mode yet — go back and add or generate one")
+      : "no trips match selected filters";
+    let tr = document.createElement("tr");
+    let td = document.createElement("td");
+    td.colSpan = 10;
+    td.textContent = text;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  // datatables 2.1.8 sorting
+  if (typeof DataTable != "undefined" && shown > 0) {
+    dataTable = new DataTable("#drivingTable", {
+      paging: false,
+      searching: false,
+      info: false,
+      order: [],
+      columnDefs: [{ orderable: false, targets: 9 }]
+    });
+  }
+  document.getElementById("shown").textContent = `showing ${shown} of ${drivingExperience.length}`;
+}
+
+function fillSelect(selectId, list, idName, textName) {
+  list.forEach(item => {
+    document.getElementById(selectId).insertAdjacentHTML("beforeend", `<option value="${item[idName]}">${item[textName]}</option>`);
+  });
+}
+
+function resetFilters() {
+  document.getElementById("filters").reset();
+  writeTable();
+}
+
+function writeStats() {
+  let count = drivingExperience.length;
+  let total = 0;
+  let min = 0;
+  let max = 0;
+  let minutesDriven = 0;
+
+  drivingExperience.forEach((item, index) => {
+    let distance = parseFloat(item.distance);
+    if (isNaN(distance) || distance < 0) distance = 0;
+    total += distance;
+    if (index === 0 || distance < min) min = distance;
+    if (index === 0 || distance > max) max = distance;
+    minutesDriven += tripMinutes(item.startingTime, item.endingTime);
+  });
+
+  let average = count > 0 ? total / count : 0;
+  let dates = drivingExperience.map(item => item.date).sort();
+
+  document.getElementById("count").textContent = count;
+  document.getElementById("totalKm").textContent = total.toFixed(1) + " km";
+  document.getElementById("stillNeeded").textContent = Math.max(0, 3000 - total).toFixed(1) + " km";
+  document.getElementById("average").textContent = average.toFixed(1) + " km";
+  document.getElementById("shortest").textContent = count > 0 ? min.toFixed(1) + " km" : "-";
+  document.getElementById("longest").textContent = count > 0 ? max.toFixed(1) + " km" : "-";
+  document.getElementById("drivingTime").textContent = formatMinutes(minutesDriven);
+  document.getElementById("firstDate").textContent = count > 0 ? dates[0] : "-";
+  document.getElementById("lastDate").textContent = count > 0 ? dates[count - 1] : "-";
+  document.getElementById("goal").value = total;
+  document.getElementById("goalText").textContent = `${total.toFixed(1)} of 3000 km (${Math.min(100, (total / 3000) * 100).toFixed(1)}%)`;
+
+  countBy("statsWeather", listeWeather, "idWeather", "weather");
+  countBy("statsRoad", listeRoads, "idRoad", "roadType");
+  countBy("statsManoeuvre", listeManoeuvres, "idManoeuvre", "manoeuvre");
+}
+
+function countBy(tbodyId, list, idName, textName) {
+  let tbody = document.getElementById(tbodyId);
+  tbody.innerHTML = "";
+  list.forEach(item => {
+    let number = drivingExperience.filter(e => e[idName] == item[idName]).length;
+    tbody.insertAdjacentHTML("beforeend", `<tr><td>${item[textName]}</td><td>${number}</td><td><progress max="${drivingExperience.length || 1}" value="${number}"></progress></td></tr>`);
+  });
+}
+
+function drawChart(canvasId, type, list, idName, textName, title) {
+  let canvas = document.getElementById(canvasId);
+  if (typeof Chart == "undefined") {
+    canvas.closest(".card").hidden = true;
+    return;
+  }
+  if (charts[canvasId]) {
+    charts[canvasId].destroy();
+  }
+  let labels = list.map(item => item[textName]);
+  let numbers = list.map(item => drivingExperience.filter(e => e[idName] == item[idName]).length);
+
+  charts[canvasId] = new Chart(canvas, {
+    type: type,
+    data: {
+      labels: labels,
+      datasets: [{
+        label: "driving experiences",
+        data: numbers,
+        backgroundColor: ["#26a69a", "#c83e31", "#5eead4", "#e2e8ed", "#146c6c", "#94a3b8", "#3b82f6"]
+      }]
+    },
+    options: {
+      maintainAspectRatio: false,
+      plugins: {
+        title: { display: true, text: title, color: "#eef2f5" },
+        legend: { display: type === "doughnut", labels: { color: "#93a1b0" } }
+      },
+      scales: type === "bar" ? {
+        y: { beginAtZero: true, ticks: { precision: 0, color: "#6e7d8c" }, grid: { color: "#1f2833" } },
+        x: { ticks: { color: "#6e7d8c" }, grid: { display: false } }
+      } : {}
+    }
+  });
+}
+
+function exportJson() {
+  let tag = currentStudentId || "demo";
+  let blob = new Blob([JSON.stringify(drivingExperience, null, 2)], { type: "application/json" });
+  let a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `ufaz-driving-${tag}.json`;
+  a.click();
+}
+
+async function clearAll() {
+  let label = currentStudentId ? `ID ${formatStudentId(currentStudentId)}` : "Demo Mode";
+  if (confirm(`delete all saved trips for ${label}?`)) {
+    await saveStudentData(currentStudentId, []);
+    renderAll();
+  }
+}
+</script>
+<style>
+*, *::before, *::after {box-sizing: border-box;}
+body {margin: 0; min-height: 100vh; display: flex; flex-direction: column; font-family: "Inter", system-ui, -apple-system, sans-serif; font-size: 0.95em; background: #0e1217; color: #e2e8ed;}
+.notice {background: #141a22; border-bottom: 1px solid #222b36; padding: 9px 16px; font-size: 0.83em; color: #93a1b0;}
+.notice-inner {max-width: 1120px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; gap: 12px;}
+.notice strong {color: #eef2f5; font-weight: 600;}
+.notice-close {width: auto; background: transparent; color: #93a1b0; padding: 2px 7px; font-size: 1.1em; line-height: 1; border-radius: 6px;}
+.notice-close:hover {background: #222b36; color: #eef2f5;}
+.top {background: linear-gradient(180deg, #131921 0%, #0e1217 100%); border-bottom: 1px solid #1e2631; padding: 22px 16px;}
+.top-inner {max-width: 1120px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;}
+.top h1 {margin: 0; font-size: 1.38em; font-weight: 600; color: #eef2f5; letter-spacing: -0.02em;}
+.top a {color: #5eead4; font-size: 0.86em; text-decoration: none;}
+.top a:hover {text-decoration: underline;}
+.id-bar {background: #141a22; border: 1px solid #242e3a; border-radius: 11px; padding: 7px 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;}
+.id-bar label {font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.06em; color: #6e7d8c;}
+.id-bar input {width: 140px; padding: 6px 10px; border-radius: 7px; border: 1px solid #2b3644; background: #0e1217; color: #eef2f5; font-weight: 600; letter-spacing: 0.05em;}
+.id-bar button {width: auto; padding: 6px 12px; font-size: 0.84em; background: #146c6c; color: #eef2f5; font-weight: 600;}
+.id-bar button:hover {background: #198282;}
+.id-bar button.ghost {background: transparent; color: #93a1b0; border: 1px solid #2b3644;}
+.id-bar button.ghost:hover {color: #eef2f5; border-color: #465568;}
+.sync-pill {font-size: 0.76em; padding: 4px 9px; border-radius: 999px; background: #1c242e; color: #93a1b0;}
+.sync-pill.ok {background: rgba(20, 108, 108, 0.28); color: #5eead4;}
+.sync-pill.demo {background: rgba(238, 242, 245, 0.08); color: #cbd5e1;}
+.sync-pill.warn {background: rgba(200, 62, 49, 0.22); color: #f87171;}
+.wrap {flex: 1; width: 100%; max-width: 1120px; margin: 0 auto; padding: 20px 14px 30px; display: grid; gap: 18px;}
+.card {background: #141a22; border: 1px solid #1f2833; border-radius: 14px; padding: 20px; min-width: 0;}
+.card h2 {margin: 0 0 12px; font-size: 1em; color: #eef2f5;}
+.stats {display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;}
+.stat {background: #141a22; border: 1px solid #1f2833; border-left: 3px solid #26a69a; border-radius: 12px; padding: 14px 16px;}
+.stat .label {display: block; font-size: 0.76em; color: #6e7d8c; margin-bottom: 5px;}
+.stat strong {font-size: 1.24em; color: #eef2f5; font-weight: 600;}
+.tablewrap {overflow-x: auto;}
+table {width: 100%; border-collapse: collapse; font-size: 0.88em;}
+th, td {padding: 9px 8px; text-align: left; border-bottom: 1px solid #1f2833; vertical-align: middle;}
+th {background: #0e1217; color: #6e7d8c; font-weight: 600;}
+progress {width: 100%; height: 11px; accent-color: #26a69a;}
+.counts {display: grid; grid-template-columns: 1fr; gap: 16px;}
+.charts {display: grid; grid-template-columns: 1fr; gap: 16px;}
+.chartbox {position: relative; height: 240px;}
+.filters {display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 10px;}
+.filters label {display: block; font-size: 0.85em; margin-bottom: 4px; color: #93a1b0;}
+select, button {font: inherit; padding: 10px; border: 1px solid #242e3a; border-radius: 8px; background: #0e1217; color: #eef2f5;}
+button {border: 0; background: #146c6c; color: #eef2f5; cursor: pointer; width: 100%; font-weight: 600;}
+button:hover {background: #198282;}
+button.danger {background: #c83e31; color: #eef2f5;}
+button.danger:hover {background: #b03327;}
+button.secondary {background: #19212b; color: #cbd5e1; border: 1px solid #242e3a;}
+button.secondary:hover {background: #222c39;}
+button.del-row {width: auto; padding: 5px 10px; font-size: 0.78em; background: rgba(200, 62, 49, 0.16); color: #f87171;}
+button.del-row:hover {background: rgba(200, 62, 49, 0.28);}
+.data-actions {display: grid; grid-template-columns: 1fr 1fr; gap: 10px;}
+select:focus, button:focus, a:focus, input:focus {outline: 2px solid #26a69a; outline-offset: 2px;}
+.muted {color: #6e7d8c; font-size: 0.85em; margin: 0 0 10px;}
+footer {padding: 16px; text-align: center; font-size: 0.78em; color: #52606d;}
+@media (min-width: 700px) {
+  .stats {grid-template-columns: repeat(4, 1fr);}
+  .counts {grid-template-columns: repeat(3, 1fr);}
+  .charts {grid-template-columns: repeat(3, 1fr);}
+  .filters {grid-template-columns: 1fr 1fr 1fr auto; align-items: end;}
+  .filters button {width: auto;}
+}
+</style>
+</head>
+<body>
+
+<div class="notice" id="infoNotice">
+  <div class="notice-inner">
+    <span><strong>Demo Mode:</strong> trips save locally in this browser. Enter your <strong>8-digit UFAZ ID</strong> to sync online across devices.</span>
+    <button type="button" class="notice-close" aria-label="dismiss notice" onclick="dismissNotice()">&times;</button>
+  </div>
+</div>
+
+<header class="top">
+<div class="top-inner">
+  <div>
+    <h1>my driving experiences</h1>
+    <a href="index.html">&larr; back to trip logger</a>
+  </div>
+  <div class="id-bar">
+    <label for="studentIdInput">UFAZ ID</label>
+    <input type="text" id="studentIdInput" inputmode="numeric" maxlength="10" placeholder="XXX XX XXX">
+    <button type="button" onclick="applyStudentId()">load</button>
+    <button type="button" class="ghost" onclick="exitToDemo()">demo</button>
+    <span class="sync-pill demo" id="syncStatus">demo mode</span>
+  </div>
+</div>
+</header>
+
+<main class="wrap">
+
+<section class="stats" aria-label="statistics">
+<div class="stat"><span class="label">driving experiences</span><strong id="count">0</strong></div>
+<div class="stat"><span class="label">total distance</span><strong id="totalKm">0.0 km</strong></div>
+<div class="stat"><span class="label">still needed</span><strong id="stillNeeded">3000.0 km</strong></div>
+<div class="stat"><span class="label">average distance</span><strong id="average">0.0 km</strong></div>
+<div class="stat"><span class="label">shortest trip</span><strong id="shortest">-</strong></div>
+<div class="stat"><span class="label">longest trip</span><strong id="longest">-</strong></div>
+<div class="stat"><span class="label">total driving time</span><strong id="drivingTime">0 h 0 min</strong></div>
+<div class="stat"><span class="label">first and last date</span><strong><span id="firstDate">-</span> / <span id="lastDate">-</span></strong></div>
+</section>
+
+<section class="card" aria-labelledby="goalTitle">
+<h2 id="goalTitle">progress to 3000 km</h2>
+<progress id="goal" max="3000" value="0" aria-label="distance driven"></progress>
+<p class="muted" id="goalText">0.0 of 3000 km (0.0%)</p>
+</section>
+
+<section class="card" aria-labelledby="tripsTitle">
+<h2 id="tripsTitle">my trips</h2>
+<form id="filters" class="filters">
+<div>
+<label for="filterWeather">weather</label>
+<select id="filterWeather" onchange="writeTable()"><option value="">all</option></select>
+</div>
+<div>
+<label for="filterRoad">road type</label>
+<select id="filterRoad" onchange="writeTable()"><option value="">all</option></select>
+</div>
+<div>
+<label for="filterManoeuvre">manoeuvre</label>
+<select id="filterManoeuvre" onchange="writeTable()"><option value="">all</option></select>
+</div>
+<button type="button" class="secondary" onclick="resetFilters()">reset filters</button>
+</form>
+<p class="muted" id="shown"></p>
+<div class="tablewrap">
+<table id="drivingTable">
+<thead>
+<tr>
+<th scope="col">id</th>
+<th scope="col">date</th>
+<th scope="col">start</th>
+<th scope="col">end</th>
+<th scope="col">duration</th>
+<th scope="col">km</th>
+<th scope="col">weather</th>
+<th scope="col">road type</th>
+<th scope="col">manoeuvre</th>
+<th scope="col">action</th>
+</tr>
+</thead>
+<tbody id="drivingBody">
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="card" aria-labelledby="valuesTitle">
+<h2 id="valuesTitle">trips for each value</h2>
+<div class="counts">
+<div class="tablewrap">
+<table>
+<thead><tr><th scope="col">weather</th><th scope="col">trips</th><th scope="col">share</th></tr></thead>
+<tbody id="statsWeather"></tbody>
+</table>
+</div>
+<div class="tablewrap">
+<table>
+<thead><tr><th scope="col">road type</th><th scope="col">trips</th><th scope="col">share</th></tr></thead>
+<tbody id="statsRoad"></tbody>
+</table>
+</div>
+<div class="tablewrap">
+<table>
+<thead><tr><th scope="col">manoeuvre</th><th scope="col">trips</th><th scope="col">share</th></tr></thead>
+<tbody id="statsManoeuvre"></tbody>
+</table>
+</div>
+</div>
+</section>
+
+<section class="charts" aria-label="charts">
+<div class="card"><div class="chartbox"><canvas id="chartWeather" role="img" aria-label="trips for each weather"></canvas></div></div>
+<div class="card"><div class="chartbox"><canvas id="chartRoad" role="img" aria-label="trips for each road type"></canvas></div></div>
+<div class="card"><div class="chartbox"><canvas id="chartManoeuvre" role="img" aria-label="trips for each manoeuvre"></canvas></div></div>
+</section>
+
+<section class="card" aria-labelledby="dataTitle">
+<h2 id="dataTitle">data management</h2>
+<div class="data-actions">
+  <button type="button" class="secondary" onclick="exportJson()">export json backup</button>
+  <button type="button" class="danger" onclick="clearAll()">delete all trips</button>
+</div>
+</section>
+
+</main>
+
+<footer>
+<p>author: Narmin Khalilova, UFAZ Baku, l1 front-end 2026</p>
+<p>&copy; 2026 Narmin Khalilova, all rights reserved</p>
+</footer>
+
+</body>
+</html>
